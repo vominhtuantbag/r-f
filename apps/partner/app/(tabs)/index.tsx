@@ -8,6 +8,7 @@ import {
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { subscribeFoodOrdersFeed } from '@ridefood/supabase';
 import type { FoodOrder, FoodOrderStatus } from '@ridefood/types';
 import { MergedOrderBadge } from '@ridefood/ui';
 import { formatMoney } from '@ridefood/utils';
@@ -46,6 +47,15 @@ export default function PartnerOrdersScreen() {
 
   useEffect(() => {
     void load();
+  }, [load]);
+
+  useEffect(() => {
+    const sub = subscribeFoodOrdersFeed(() => {
+      void load();
+    });
+    return () => {
+      void sub.unsubscribe();
+    };
   }, [load]);
 
   const updateStatus = async (order: FoodOrder, status: FoodOrderStatus) => {

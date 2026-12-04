@@ -18,7 +18,9 @@ export default function DriverProfileScreen() {
         {user?.firstName} {user?.lastName}
       </Text>
       <Text style={styles.meta}>{user?.phone}</Text>
-      <Text style={styles.meta}>Trạng thái: {online ? 'Online' : 'Offline'}</Text>
+      <Text style={styles.meta}>
+        Trạng thái: {online ? 'Trực tuyến' : 'Ngoại tuyến'}
+      </Text>
 
       <Pressable style={styles.btn} onPress={() => router.push('/gamification')}>
         <Text style={styles.btnLabel}>XP · Level · Huy hiệu</Text>

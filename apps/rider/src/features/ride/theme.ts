@@ -1,0 +1,21 @@
+/** Ride booking accent tokens — matches Gọi Xe reference (orange CTAs). */
+export const RIDE = {
+  orange: '#FF6A00',
+  orangeDark: '#E85F00',
+  orangeSoft: '#FFF3E8',
+  flag: '#F5A623',
+  pickup: '#22A45D',
+  dropoff: '#E53935',
+  success: '#22A45D',
+  danger: '#E53935',
+  dangerSoft: '#FDECEC',
+  route: '#FF6A00',
+  bg: '#F5F5F5',
+  surface: '#FFFFFF',
+  text: '#1A2B2E',
+  textMuted: '#8A9A9E',
+  textSub: '#6B7C80',
+  border: '#E8ECEE',
+  chipBg: '#F3F5F6',
+  disabled: '#C9D0D2',
+} as const;

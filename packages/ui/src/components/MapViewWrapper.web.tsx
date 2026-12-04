@@ -1,5 +1,2 @@
-export {
-  MapViewFallback as MapViewWrapper,
-  type MapMarker,
-  type MapViewWrapperProps,
-} from './MapViewFallback';
+export { OsmMapView as MapViewWrapper, OsmMapView } from './OsmMapView.web';
+export type { MapMarker, MapViewWrapperProps } from './MapViewFallback';

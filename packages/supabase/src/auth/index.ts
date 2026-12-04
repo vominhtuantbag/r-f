@@ -1,6 +1,9 @@
 export {
+  assertStaffAccess,
   ensureRiderProfile,
   fetchProfile,
+  isAdminRole,
+  isStaffRole,
   mapProfileToUser,
   mockUserForRole,
   resolveUserFromSession,
@@ -9,17 +12,30 @@ export {
 } from './profile';
 
 export {
+  ensureStaffSessionUser,
+  signInStaffWithPassword,
+  type SignInStaffOptions,
+} from './staff';
+
+export {
   buildAuthSessionFromSupabase,
+  ensureSupabaseSession,
   getCurrentAuthSession,
+  isJwtAuthFailure,
   onAuthStateChange,
+  refreshSupabaseSession,
   signOut,
   type AuthStateListener,
 } from './session';
 
 export {
+  formatVnPhoneDisplay,
+  isValidVnPhone,
   normalizeAuthPhone,
+  normalizeVnPhone,
   signInWithPhonePassword,
   signUpRider,
+  toSupabaseAuthPhone,
   type AppAuthRole,
   type SignInWithPhonePasswordOptions,
   type SignUpRiderOptions,
@@ -34,3 +50,16 @@ export {
   type GoogleSignInOptions,
   type GoogleSignInResult,
 } from './google';
+
+export {
+  provisionDriverAccount,
+  provisionRiderAccount,
+  provisionStaffAccount,
+  type ProvisionDriverInput,
+  type ProvisionDriverResult,
+  type ProvisionRiderInput,
+  type ProvisionRiderResult,
+  type ProvisionStaffInput,
+  type ProvisionStaffResult,
+  type StaffProvisionRole,
+} from './adminProvision';

@@ -1,0 +1,113 @@
+-- Clear Vietnamese errors + require drivers row on accept.
+-- Fixes opaque client fallback "Không cập nhật được chuyến" when RPC raises.
+
+create or replace function public.transition_ride(
+  p_ride_id uuid,
+  p_action text,
+  p_otp text default null,
+  p_lat double precision default null,
+  p_lng double precision default null
+)
+returns public.rides
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_ride public.rides;
+  v_driver_id uuid := auth.uid();
+begin
+  select * into v_ride from public.rides where id = p_ride_id for update;
+  if not found then
+    raise exception 'Không tìm thấy chuyến';
+  end if;
+
+  if p_action = 'accept' then
+    if v_driver_id is null then
+      raise exception 'Chưa đăng nhập tài xế';
+    end if;
+    if not exists (select 1 from public.drivers d where d.id = v_driver_id) then
+      raise exception 'Tài khoản chưa có hồ sơ tài xế';
+    end if;
+    if v_ride.status not in ('searching', 'bidding') then
+      if v_ride.status in ('accepted', 'driver_arrived', 'in_progress')
+         and v_ride.driver_id = v_driver_id then
+        return v_ride;
+      end if;
+      raise exception 'Trạng thái chuyến không nhận được';
+    end if;
+    update public.rides set
+      status = 'accepted',
+      driver_id = v_driver_id,
+      accepted_at = timezone('utc', now()),
+      otp_code = case when otp_required then public.generate_otp_code() else null end
+    where id = p_ride_id
+    returning * into v_ride;
+
+  elsif p_action = 'arrive' then
+    if v_driver_id is null then raise exception 'Chưa đăng nhập tài xế'; end if;
+    if v_ride.driver_id is distinct from v_driver_id then
+      raise exception 'Không phải chuyến của bạn';
+    end if;
+    if v_ride.status <> 'accepted' then
+      raise exception 'Trạng thái chuyến không hợp lệ';
+    end if;
+    update public.rides set status = 'driver_arrived', arrived_at = timezone('utc', now())
+    where id = p_ride_id returning * into v_ride;
+
+  elsif p_action = 'start' then
+    if v_driver_id is null then raise exception 'Chưa đăng nhập tài xế'; end if;
+    if v_ride.driver_id is distinct from v_driver_id then
+      raise exception 'Không phải chuyến của bạn';
+    end if;
+    if v_ride.status <> 'driver_arrived' then
+      raise exception 'Trạng thái chuyến không hợp lệ';
+    end if;
+    if v_ride.otp_required then
+      if p_otp is null or p_otp <> v_ride.otp_code then
+        raise exception 'Mã PIN không đúng';
+      end if;
+    end if;
+    update public.rides set status = 'in_progress', started_at = timezone('utc', now())
+    where id = p_ride_id returning * into v_ride;
+
+  elsif p_action = 'complete' then
+    if v_driver_id is null then raise exception 'Chưa đăng nhập tài xế'; end if;
+    if v_ride.driver_id is distinct from v_driver_id then
+      raise exception 'Không phải chuyến của bạn';
+    end if;
+    if v_ride.status <> 'in_progress' then
+      raise exception 'Trạng thái chuyến không hợp lệ';
+    end if;
+    update public.rides set
+      status = 'completed',
+      completed_at = timezone('utc', now()),
+      final_fare_minor = coalesce(final_fare_minor, offered_fare_minor, estimated_fare_minor)
+    where id = p_ride_id returning * into v_ride;
+
+  elsif p_action = 'cancel' then
+    if v_ride.rider_id <> auth.uid()
+       and v_ride.driver_id is distinct from auth.uid()
+       and not public.is_staff() then
+      raise exception 'Không có quyền hủy chuyến';
+    end if;
+    update public.rides set status = 'cancelled', cancelled_at = timezone('utc', now())
+    where id = p_ride_id returning * into v_ride;
+  else
+    raise exception 'Hành động không hỗ trợ';
+  end if;
+
+  if p_lat is not null and p_lng is not null and v_driver_id is not null then
+    update public.drivers set
+      last_location = st_setsrid(st_makepoint(p_lng, p_lat), 4326)::geography,
+      last_location_at = timezone('utc', now())
+    where id = v_driver_id;
+  end if;
+
+  return v_ride;
+end;
+$$;
+
+grant execute on function public.transition_ride(uuid, text, text, double precision, double precision) to authenticated;
+
+notify pgrst, 'reload schema';

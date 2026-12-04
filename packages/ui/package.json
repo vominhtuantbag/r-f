@@ -18,8 +18,10 @@
   "peerDependencies": {
     "expo": "*",
     "react": "*",
+    "react-dom": "*",
     "react-native": "*",
-    "react-native-maps": "*"
+    "react-native-maps": "*",
+    "react-native-webview": "*"
   },
   "devDependencies": {
     "typescript": "~5.6.3"

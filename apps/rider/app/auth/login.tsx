@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   Alert,
   KeyboardAvoidingView,
@@ -10,7 +10,6 @@ import {
   useWindowDimensions,
 } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
-import Constants from 'expo-constants';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { getEnv } from '@ridefood/config';
@@ -25,7 +24,7 @@ import { RegisterForm } from '../../src/features/auth/components/RegisterForm';
 import { ServiceStrip } from '../../src/features/auth/components/ServiceStrip';
 import { TrustFooter } from '../../src/features/auth/components/TrustFooter';
 import { signInWithGoogle } from '../../src/features/auth/signInWithGoogle';
-import type { AuthMarketOption, AuthTab } from '../../src/features/auth/types';
+import type { AuthTab } from '../../src/features/auth/types';
 import { useApi, useAuth } from '../../src/providers/AppProviders';
 import { GOXE } from '../../src/theme/goxe';
 
@@ -52,29 +51,8 @@ export default function AuthScreen() {
   const [loading, setLoading] = useState(false);
   const [googleLoading, setGoogleLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [markets, setMarkets] = useState<AuthMarketOption[]>([
-    { id: 'song-doc', label: 'Sông Đốc, Cà Mau' },
-  ]);
-  const [selectedMarketId, setSelectedMarketId] = useState('song-doc');
 
   const contentMax = Math.min(width, 480);
-  const versionLabel = useMemo(() => {
-    const version = Constants.expoConfig?.version ?? '1.0.0';
-    const build =
-      Constants.nativeBuildVersion ??
-      Constants.expoConfig?.android?.versionCode ??
-      Constants.expoConfig?.ios?.buildNumber ??
-      '279';
-    return `v${version} (${build})`;
-  }, []);
-
-  const marketLabel = useMemo(() => {
-    const selected = markets.find((m) => m.id === selectedMarketId);
-    if (selected) {
-      return selected.label.split(',')[0]?.trim() || selected.label;
-    }
-    return market?.name ?? 'Sông Đốc';
-  }, [market?.name, markets, selectedMarketId]);
 
   useEffect(() => {
     setTab(parseTab(params.tab));
@@ -85,33 +63,16 @@ export default function AuthScreen() {
     (async () => {
       try {
         const res = await api.markets.list();
-        if (!alive || !res.data.length) return;
-        const options = res.data.map((m) => ({
-          id: m.id,
-          label: m.slug.includes('ho-chi-minh')
-            ? `${m.name}`
-            : m.name.includes(',')
-              ? m.name
-              : `${m.name}`,
-        }));
-        // Prefer a friendly Song Doc option first for brand copy, then API markets
-        const merged: AuthMarketOption[] = [
-          { id: 'song-doc', label: 'Sông Đốc, Cà Mau' },
-          ...options.filter((o) => o.id !== 'song-doc'),
-        ];
-        setMarkets(merged);
-        if (!merged.some((m) => m.id === selectedMarketId)) {
-          setSelectedMarketId(merged[0]!.id);
-        }
-        if (!market && res.data[0]) setMarket(res.data[0]);
+        if (!alive || !res.data.length || market) return;
+        setMarket(res.data[0]!);
       } catch {
-        // keep Song Doc fallback
+        // market optional on auth screen
       }
     })();
     return () => {
       alive = false;
     };
-  }, [api.markets, market, selectedMarketId, setMarket]);
+  }, [api.markets, market, setMarket]);
 
   const switchTab = useCallback(
     (next: AuthTab) => {
@@ -148,7 +109,6 @@ export default function AuthScreen() {
       fullName: string;
       phone: string;
       password: string;
-      marketId: string;
       referralCode?: string;
     }) => {
       setLoading(true);
@@ -157,13 +117,14 @@ export default function AuthScreen() {
         const parts = payload.fullName.trim().split(/\s+/);
         const firstName = parts.length > 1 ? parts.slice(1).join(' ') : parts[0]!;
         const lastName = parts.length > 1 ? parts[0]! : '';
+        // Không chọn khu vực trên form — backend dùng market mặc định / đã hydrate
         const result = await signUpRider({
           phone: payload.phone,
           firstName,
           lastName,
           fullName: payload.fullName,
           password: payload.password,
-          marketId: payload.marketId === 'song-doc' ? undefined : payload.marketId,
+          marketId: market?.id,
           locale: 'vi',
           referralCode: payload.referralCode,
         });
@@ -183,7 +144,7 @@ export default function AuthScreen() {
         setLoading(false);
       }
     },
-    [router, setSession, switchTab],
+    [market?.id, router, setSession, switchTab],
   );
 
   const onGoogle = useCallback(async () => {
@@ -191,11 +152,9 @@ export default function AuthScreen() {
     setGoogleLoading(true);
     setError(null);
     try {
-      const marketId =
-        selectedMarketId === 'song-doc' ? undefined : selectedMarketId;
       const result = await signInWithGoogle({
         role: 'rider',
-        marketId,
+        marketId: market?.id,
       });
       await setSession(result.session.user, result.session.tokens);
       router.replace('/(tabs)');
@@ -207,7 +166,7 @@ export default function AuthScreen() {
     } finally {
       setGoogleLoading(false);
     }
-  }, [googleLoading, loading, router, selectedMarketId, setSession]);
+  }, [googleLoading, loading, market?.id, router, setSession]);
 
   return (
     <LinearGradient
@@ -221,20 +180,32 @@ export default function AuthScreen() {
       >
         <ScrollView
           keyboardShouldPersistTaps="handled"
+          scrollEnabled={tab !== 'register'}
           contentContainerStyle={[
             styles.scroll,
+            tab === 'register' ? styles.scrollRegister : null,
             {
-              paddingTop: insets.top + 12,
-              paddingBottom: Math.max(insets.bottom, 16) + 12,
+              paddingTop: insets.top + (tab === 'register' ? 8 : 12),
+              paddingBottom: Math.max(insets.bottom, 16) + (tab === 'register' ? 8 : 12),
             },
           ]}
           showsVerticalScrollIndicator={false}
         >
-          <View style={[styles.column, { maxWidth: contentMax }]}>
-            <BrandHeader brandName={env.brandName} marketLabel={marketLabel} />
-            <ServiceStrip />
+          <View
+            style={[
+              styles.column,
+              { maxWidth: contentMax },
+              tab === 'register' ? styles.columnRegister : null,
+            ]}
+          >
+            {tab === 'login' ? (
+              <>
+                <BrandHeader brandName={env.brandName} />
+                <ServiceStrip />
+              </>
+            ) : null}
 
-            <View style={styles.card}>
+            <View style={[styles.card, tab === 'register' ? styles.cardRegister : null]}>
               <AuthTabs value={tab} onChange={switchTab} />
               {tab === 'login' ? (
                 <LoginForm
@@ -260,9 +231,6 @@ export default function AuthScreen() {
               ) : (
                 <RegisterForm
                   brandName={env.brandName}
-                  markets={markets}
-                  selectedMarketId={selectedMarketId}
-                  onSelectMarket={setSelectedMarketId}
                   loading={loading}
                   googleLoading={googleLoading}
                   error={error}
@@ -272,11 +240,7 @@ export default function AuthScreen() {
               )}
             </View>
 
-            <TrustFooter
-              tab={tab}
-              onSwitchTab={switchTab}
-              versionLabel={versionLabel}
-            />
+            <TrustFooter tab={tab} onSwitchTab={switchTab} />
           </View>
         </ScrollView>
       </KeyboardAvoidingView>
@@ -292,9 +256,15 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     paddingHorizontal: 16,
   },
+  scrollRegister: {
+    justifyContent: 'center',
+  },
   column: {
     width: '100%',
     gap: 14,
+  },
+  columnRegister: {
+    gap: 10,
   },
   card: {
     marginTop: 4,
@@ -314,5 +284,10 @@ const styles = StyleSheet.create({
       web: { boxShadow: '0 10px 28px rgba(8,30,34,0.1)' } as object,
       default: {},
     }),
+  },
+  cardRegister: {
+    marginTop: 0,
+    paddingTop: 12,
+    paddingBottom: 14,
   },
 });

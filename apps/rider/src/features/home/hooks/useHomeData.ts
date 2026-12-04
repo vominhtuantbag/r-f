@@ -1,15 +1,17 @@
 import { useEffect, useState } from 'react';
 import { getEnv } from '@ridefood/config';
-import { createHomeMockData } from '../data/homeMock';
+import { createEmptyHomeData } from '../data/homeMock';
 import type { HomeMerchantCard, HomeScreenData } from '../types';
 import { useApi, useAuth } from '../../../providers/AppProviders';
 
-/** Hydrates mock home content with live market + restaurants when API is available. */
+/** Home 100% live: market + restaurants từ API; không seed quán giả. */
 export function useHomeData() {
   const env = getEnv({ appVariant: 'rider' });
   const { api } = useApi();
   const { market, setMarket } = useAuth();
-  const [data, setData] = useState<HomeScreenData>(() => createHomeMockData(env.brandName));
+  const [data, setData] = useState<HomeScreenData>(() =>
+    createEmptyHomeData(env.brandName),
+  );
 
   useEffect(() => {
     let alive = true;
@@ -26,14 +28,8 @@ export function useHomeData() {
 
         if (!alive) return;
 
-        setData((prev) => ({
-          ...prev,
-          locationLabel: first.name,
-        }));
-
-        if (!restaurants?.data?.length) return;
-
-        const mapped: HomeMerchantCard[] = restaurants.data.slice(0, 8).map((r, i) => ({
+        const list = restaurants?.data ?? [];
+        const mapped: HomeMerchantCard[] = list.slice(0, 8).map((r, i) => ({
           id: r.id,
           name: r.name,
           rating: r.ratingAvg || 5,
@@ -43,19 +39,24 @@ export function useHomeData() {
           isClosed: !r.isOpen,
           isFavorite: false,
         }));
-
         setData((prev) => ({
           ...prev,
           locationLabel: first.name,
-          sections: prev.sections.map((section, idx) => ({
-            ...section,
-            merchants: mapped.slice(idx * 3, idx * 3 + 3).length
-              ? mapped.slice(idx * 3, idx * 3 + 3)
-              : section.merchants,
-          })),
+          sections: [
+            {
+              id: 'nearby',
+              title: 'Quán gần bạn',
+              subtitle:
+                mapped.length > 0
+                  ? 'Từ thị trường đang chọn'
+                  : 'Chưa có quán nào trong khu vực',
+              icon: 'nearby',
+              merchants: mapped,
+            },
+          ],
         }));
       } catch {
-        // offline → keep Vietnamese mock dataset
+        // Giữ khung trống — không seed demo
       }
     })();
     return () => {

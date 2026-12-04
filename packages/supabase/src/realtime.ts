@@ -4,18 +4,21 @@ import type {
   FareBid,
   FoodOrderStatus,
   OrderStatusChangedPayload,
+  RideChatMessage,
+  RideChatMessagePayload,
   RideLocationUpdatedPayload,
   RideStatus,
   SupportMessagePayload,
   SupportTicketMessage,
 } from '@ridefood/types';
+import { normalizeRideStatus } from '@ridefood/types';
 import type { Database } from './database.types';
 import type { RideFoodSupabase } from './client';
 import { getSupabase, isSupabaseMockMode } from './client';
 
 export type TableEvent = 'INSERT' | 'UPDATE' | 'DELETE' | '*';
 
-export interface RowSubscription<T = unknown> {
+export interface RowSubscription<_T = unknown> {
   channel: RealtimeChannel | null;
   unsubscribe: () => Promise<void>;
 }
@@ -26,6 +29,7 @@ type OrderRow = Database['public']['Tables']['food_orders']['Row'];
 type BatchRow = Database['public']['Tables']['merged_order_batches']['Row'];
 type DriverRow = Database['public']['Tables']['drivers']['Row'];
 type SupportMsgRow = Database['public']['Tables']['support_messages']['Row'];
+type RideMsgRow = Database['public']['Tables']['ride_messages']['Row'];
 
 function noopSubscription(): RowSubscription {
   return {
@@ -34,9 +38,31 @@ function noopSubscription(): RowSubscription {
   };
 }
 
+/** Per-subscription topic so `.channel(name)` never returns an already-subscribed instance. */
+let channelInstanceSeq = 0;
+
+function uniqueRealtimeTopic(logicalName: string): string {
+  channelInstanceSeq += 1;
+  const suffix =
+    typeof globalThis !== 'undefined' &&
+    typeof (globalThis as { crypto?: { randomUUID?: () => string } }).crypto
+      ?.randomUUID === 'function'
+      ? (globalThis as { crypto: { randomUUID: () => string } }).crypto
+          .randomUUID()
+          .replace(/-/g, '')
+          .slice(0, 10)
+      : `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+  // Keep logical name for debugging; unique suffix avoids reuse-after-subscribe.
+  return `${logicalName}#${channelInstanceSeq}-${suffix}`;
+}
+
 /**
  * Subscribe to Postgres changes via Supabase Realtime.
  * In mock mode returns a no-op subscription (callers use polling / local state).
+ *
+ * Contract: all `.on('postgres_changes', …)` run **before** `.subscribe()`.
+ * Each call gets a **unique** channel topic — never attach callbacks to an
+ * already-subscribed channel (RealtimeChannel throws otherwise).
  */
 export function subscribeTable<T extends Record<string, unknown>>(options: {
   client?: RideFoodSupabase;
@@ -53,30 +79,40 @@ export function subscribeTable<T extends Record<string, unknown>>(options: {
   if (isSupabaseMockMode()) return noopSubscription();
 
   const client = options.client ?? getSupabase();
-  const channel = client
-    .channel(options.channelName)
-    .on(
-      'postgres_changes',
-      {
-        event: options.event ?? '*',
-        schema: 'public',
-        table: String(options.table),
-        filter: options.filter,
-      },
-      (payload) => {
-        options.onPayload({
-          eventType: payload.eventType as TableEvent,
-          new: (payload.new ?? {}) as T,
-          old: (payload.old ?? {}) as Partial<T>,
-        });
-      },
-    )
-    .subscribe();
+  const topic = uniqueRealtimeTopic(options.channelName);
+  let closed = false;
+
+  // Fresh channel only — never reuse a subscribed instance for new .on()
+  const channel = client.channel(topic);
+  channel.on(
+    'postgres_changes',
+    {
+      event: options.event ?? '*',
+      schema: 'public',
+      table: String(options.table),
+      filter: options.filter,
+    },
+    (payload) => {
+      if (closed) return;
+      options.onPayload({
+        eventType: payload.eventType as TableEvent,
+        new: (payload.new ?? {}) as T,
+        old: (payload.old ?? {}) as Partial<T>,
+      });
+    },
+  );
+  channel.subscribe();
 
   return {
     channel,
     unsubscribe: async () => {
-      await client.removeChannel(channel);
+      if (closed) return;
+      closed = true;
+      try {
+        await client.removeChannel(channel);
+      } catch {
+        // Channel may already be torn down (StrictMode / race) — ignore.
+      }
     },
   };
 }
@@ -98,7 +134,7 @@ export function subscribeRideStatus(
       if (!row?.id) return;
       onChange({
         rideId: row.id,
-        status: row.status as RideStatus,
+        status: normalizeRideStatus(String(row.status ?? 'searching')),
         row,
       });
     },
@@ -223,6 +259,31 @@ export function subscribeSupportChat(
   });
 }
 
+/** In-trip Rider ↔ Driver chat (INSERT only, filtered by ride_id). */
+export function subscribeRideChat(
+  rideId: string,
+  onMessage: (payload: RideChatMessagePayload) => void,
+): RowSubscription {
+  return subscribeTable<RideMsgRow & Record<string, unknown>>({
+    channelName: `ride-chat:${rideId}`,
+    table: 'ride_messages',
+    filter: `ride_id=eq.${rideId}`,
+    event: 'INSERT',
+    onPayload: ({ new: row }) => {
+      if (!row?.id) return;
+      const message: RideChatMessage = {
+        id: row.id,
+        rideId: row.ride_id,
+        senderId: row.sender_id,
+        senderRole: row.sender_role,
+        body: row.body,
+        createdAt: row.created_at,
+      };
+      onMessage({ rideId, message });
+    },
+  });
+}
+
 /** @deprecated Prefer `subscribeSupportChat`. */
 export function subscribeSupportTicket(
   ticketId: string,
@@ -285,6 +346,228 @@ export function subscribeRideDriverLocation(
       heading: loc.heading,
       speedMps: loc.speedMps,
     });
+  });
+}
+
+/** Admin approve/reject → Driver app unlocks Online + toast. */
+export function subscribeDriverVerification(
+  driverId: string,
+  onChange: (payload: {
+    driverId: string;
+    verificationStatus: string;
+    row: DriverRow;
+  }) => void,
+): RowSubscription {
+  return subscribeTable<DriverRow & Record<string, unknown>>({
+    channelName: `driver-verification:${driverId}`,
+    table: 'drivers',
+    filter: `id=eq.${driverId}`,
+    event: 'UPDATE',
+    onPayload: ({ new: row }) => {
+      if (!row?.id) return;
+      onChange({
+        driverId: row.id,
+        verificationStatus: String(
+          (row as { verification_status?: string }).verification_status ?? 'unsubmitted',
+        ),
+        row,
+      });
+    },
+  });
+}
+
+type AppSettingsRow = Database['public']['Tables']['app_settings']['Row'];
+type CmsPageDbRow = Database['public']['Tables']['cms_pages']['Row'];
+type SupportTicketRow = Database['public']['Tables']['support_tickets']['Row'];
+type LandingLeadRow = Database['public']['Tables']['landing_leads']['Row'];
+type ProfileRow = Database['public']['Tables']['profiles']['Row'];
+type RestaurantRow = Database['public']['Tables']['restaurants']['Row'];
+type WithdrawalRow = Database['public']['Tables']['withdrawal_requests']['Row'];
+
+/** Any `app_settings` key change (Admin → all apps). */
+export function subscribeAppSettings(
+  onChange: (payload: { key: string; value: unknown; row: AppSettingsRow }) => void,
+  key?: string,
+): RowSubscription {
+  return subscribeTable<AppSettingsRow & Record<string, unknown>>({
+    channelName: key ? `app-settings:${key}` : 'app-settings',
+    table: 'app_settings',
+    filter: key ? `key=eq.${key}` : undefined,
+    onPayload: ({ new: row }) => {
+      if (!row?.key) return;
+      onChange({ key: row.key, value: row.value, row });
+    },
+  });
+}
+
+/** Published CMS pages (Landing / legal). */
+export function subscribeCmsPages(
+  onChange: (payload: { eventType: TableEvent; row: CmsPageDbRow }) => void,
+): RowSubscription {
+  return subscribeTable<CmsPageDbRow & Record<string, unknown>>({
+    channelName: 'cms-pages',
+    table: 'cms_pages',
+    onPayload: ({ eventType, new: row }) => {
+      if (!row?.id) return;
+      onChange({ eventType, row });
+    },
+  });
+}
+
+/** Support ticket list updates for Admin / staff. */
+export function subscribeSupportTickets(
+  onChange: (payload: { eventType: TableEvent; row: SupportTicketRow }) => void,
+): RowSubscription {
+  return subscribeTable<SupportTicketRow & Record<string, unknown>>({
+    channelName: 'support-tickets',
+    table: 'support_tickets',
+    onPayload: ({ eventType, new: row }) => {
+      if (!row?.id) return;
+      onChange({ eventType, row });
+    },
+  });
+}
+
+/** Landing contact leads → Admin support inbox. */
+export function subscribeLandingLeads(
+  onChange: (payload: { eventType: TableEvent; row: LandingLeadRow }) => void,
+): RowSubscription {
+  return subscribeTable<LandingLeadRow & Record<string, unknown>>({
+    channelName: 'landing-leads',
+    table: 'landing_leads',
+    onPayload: ({ eventType, new: row }) => {
+      if (!row?.id) return;
+      onChange({ eventType, row });
+    },
+  });
+}
+
+/** Profile / wallet balance changes for a user. */
+export function subscribeProfile(
+  userId: string,
+  onChange: (row: ProfileRow) => void,
+): RowSubscription {
+  return subscribeTable<ProfileRow & Record<string, unknown>>({
+    channelName: `profile:${userId}`,
+    table: 'profiles',
+    filter: `id=eq.${userId}`,
+    event: 'UPDATE',
+    onPayload: ({ new: row }) => {
+      if (row?.id) onChange(row);
+    },
+  });
+}
+
+/** Restaurant approval / open status (Partner + Rider catalog). */
+export function subscribeRestaurant(
+  restaurantId: string,
+  onChange: (row: RestaurantRow) => void,
+): RowSubscription {
+  return subscribeTable<RestaurantRow & Record<string, unknown>>({
+    channelName: `restaurant:${restaurantId}`,
+    table: 'restaurants',
+    filter: `id=eq.${restaurantId}`,
+    onPayload: ({ new: row }) => {
+      if (row?.id) onChange(row);
+    },
+  });
+}
+
+/** Withdrawal request status (Driver / Partner payouts). */
+export function subscribeWithdrawals(
+  userId: string,
+  onChange: (payload: { eventType: TableEvent; row: WithdrawalRow }) => void,
+): RowSubscription {
+  return subscribeTable<WithdrawalRow & Record<string, unknown>>({
+    channelName: `withdrawals:${userId}`,
+    table: 'withdrawal_requests',
+    filter: `user_id=eq.${userId}`,
+    onPayload: ({ eventType, new: row }) => {
+      if (!row?.id) return;
+      onChange({ eventType, row });
+    },
+  });
+}
+
+type MarketingCampaignRow = Database['public']['Tables']['marketing_campaigns']['Row'];
+type RestaurantWithdrawalRow =
+  Database['public']['Tables']['restaurant_withdrawal_requests']['Row'];
+type AuditLogRow = Database['public']['Tables']['audit_logs']['Row'];
+
+/** Admin marketing campaigns feed. */
+export function subscribeMarketingCampaigns(
+  onChange: (payload: { eventType: TableEvent; row: MarketingCampaignRow }) => void,
+): RowSubscription {
+  return subscribeTable<MarketingCampaignRow & Record<string, unknown>>({
+    channelName: 'marketing-campaigns',
+    table: 'marketing_campaigns',
+    onPayload: ({ eventType, new: row }) => {
+      if (!row?.id) return;
+      onChange({ eventType, row });
+    },
+  });
+}
+
+/** Restaurant withdrawal requests (Admin finance). */
+export function subscribeRestaurantWithdrawals(
+  onChange: (payload: { eventType: TableEvent; row: RestaurantWithdrawalRow }) => void,
+  restaurantId?: string,
+): RowSubscription {
+  return subscribeTable<RestaurantWithdrawalRow & Record<string, unknown>>({
+    channelName: restaurantId
+      ? `restaurant-withdrawals:${restaurantId}`
+      : 'restaurant-withdrawals',
+    table: 'restaurant_withdrawal_requests',
+    filter: restaurantId ? `restaurant_id=eq.${restaurantId}` : undefined,
+    onPayload: ({ eventType, new: row }) => {
+      if (!row?.id) return;
+      onChange({ eventType, row });
+    },
+  });
+}
+
+/** Admin audit log stream. */
+export function subscribeAuditLogs(
+  onChange: (payload: { eventType: TableEvent; row: AuditLogRow }) => void,
+): RowSubscription {
+  return subscribeTable<AuditLogRow & Record<string, unknown>>({
+    channelName: 'audit-logs',
+    table: 'audit_logs',
+    event: 'INSERT',
+    onPayload: ({ eventType, new: row }) => {
+      if (!row?.id) return;
+      onChange({ eventType, row });
+    },
+  });
+}
+
+/** All rides for Admin dispatch / live map (broad channel). */
+export function subscribeRidesFeed(
+  onChange: (payload: { eventType: TableEvent; row: RideRow }) => void,
+): RowSubscription {
+  return subscribeTable<RideRow & Record<string, unknown>>({
+    channelName: 'rides-feed',
+    table: 'rides',
+    onPayload: ({ eventType, new: row }) => {
+      if (!row?.id) return;
+      onChange({ eventType, row });
+    },
+  });
+}
+
+/** All food orders feed for Admin / Partner. */
+export function subscribeFoodOrdersFeed(
+  onChange: (payload: { eventType: TableEvent; row: OrderRow }) => void,
+  filter?: string,
+): RowSubscription {
+  return subscribeTable<OrderRow & Record<string, unknown>>({
+    channelName: filter ? `orders-feed:${filter}` : 'orders-feed',
+    table: 'food_orders',
+    filter,
+    onPayload: ({ eventType, new: row }) => {
+      if (!row?.id) return;
+      onChange({ eventType, row });
+    },
   });
 }
 

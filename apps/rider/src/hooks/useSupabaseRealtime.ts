@@ -4,6 +4,7 @@ import {
   subscribeFoodOrder,
   subscribeMergedBatch,
   subscribeRideBids,
+  subscribeRideChat,
   subscribeRideDriverLocation,
   subscribeRideStatus,
   subscribeSupportChat,
@@ -12,6 +13,7 @@ import {
 import type {
   BidRealtimePayload,
   OrderStatusChangedPayload,
+  RideChatMessagePayload,
   RideLocationUpdatedPayload,
   RideStatus,
   SupportMessagePayload,
@@ -36,19 +38,45 @@ function useSubscription(
   }, deps);
 }
 
+/** Fields merged from `rides` row on postgres_changes UPDATE. */
+export type RideStatusRealtimePayload = {
+  rideId: string;
+  status: RideStatus;
+  driverId: string | null;
+  otpCode: string | null;
+  cashConfirmedAt: string | null;
+  paymentStatus: string | null;
+  updatedAt: string | null;
+};
+
 /** Ride status postgres_changes — cleans up on unmount / rideId change. */
 export function useRideStatusRealtime(
   rideId: string | null | undefined,
-  onChange: (payload: { rideId: string; status: RideStatus }) => void,
+  onChange: (payload: RideStatusRealtimePayload) => void,
 ) {
   const cb = useRef(onChange);
   cb.current = onChange;
   useSubscription(
     Boolean(rideId),
     () =>
-      subscribeRideStatus(rideId!, (p) =>
-        cb.current({ rideId: p.rideId, status: p.status }),
-      ),
+      subscribeRideStatus(rideId!, (p) => {
+        const row = p.row as {
+          driver_id?: string | null;
+          otp_code?: string | null;
+          cash_confirmed_at?: string | null;
+          payment_status?: string | null;
+          updated_at?: string | null;
+        };
+        cb.current({
+          rideId: p.rideId,
+          status: p.status,
+          driverId: row.driver_id ? String(row.driver_id) : null,
+          otpCode: row.otp_code != null ? String(row.otp_code) : null,
+          cashConfirmedAt: row.cash_confirmed_at ?? null,
+          paymentStatus: row.payment_status != null ? String(row.payment_status) : null,
+          updatedAt: row.updated_at ?? null,
+        });
+      }),
     [rideId],
   );
 }
@@ -107,6 +135,20 @@ export function useSupportChatRealtime(
     Boolean(ticketId),
     () => subscribeSupportChat(ticketId!, (p) => cb.current(p)),
     [ticketId],
+  );
+}
+
+/** In-trip Rider ↔ Driver chat (INSERT by ride_id). */
+export function useRideChatRealtime(
+  rideId: string | null | undefined,
+  onMessage: (payload: RideChatMessagePayload) => void,
+) {
+  const cb = useRef(onMessage);
+  cb.current = onMessage;
+  useSubscription(
+    Boolean(rideId),
+    () => subscribeRideChat(rideId!, (p) => cb.current(p)),
+    [rideId],
   );
 }
 

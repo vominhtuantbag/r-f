@@ -963,12 +963,14 @@ begin
 end;
 $$;
 
+-- Canonical single signature (no 5-arg overload) — see migration 20260324103300
 create or replace function public.transition_ride(
   p_ride_id uuid,
   p_action text,
   p_otp text default null,
   p_lat double precision default null,
-  p_lng double precision default null
+  p_lng double precision default null,
+  p_meta jsonb default '{}'::jsonb
 )
 returns public.rides
 language plpgsql
@@ -980,10 +982,20 @@ declare
   v_driver_id uuid := auth.uid();
 begin
   select * into v_ride from public.rides where id = p_ride_id for update;
-  if not found then raise exception 'Ride not found'; end if;
+  if not found then raise exception 'Không tìm thấy chuyến'; end if;
 
   if p_action = 'accept' then
-    if v_ride.status not in ('searching', 'bidding') then raise exception 'Invalid status'; end if;
+    if v_driver_id is null then raise exception 'Chưa đăng nhập tài xế'; end if;
+    if not exists (select 1 from public.drivers d where d.id = v_driver_id) then
+      raise exception 'Tài khoản chưa có hồ sơ tài xế';
+    end if;
+    if v_ride.status not in ('searching', 'bidding') then
+      if v_ride.status in ('accepted', 'driver_arrived', 'in_progress')
+         and v_ride.driver_id = v_driver_id then
+        return v_ride;
+      end if;
+      raise exception 'Trạng thái chuyến không nhận được';
+    end if;
     update public.rides set
       status = 'accepted',
       driver_id = v_driver_id,
@@ -993,25 +1005,28 @@ begin
     returning * into v_ride;
 
   elsif p_action = 'arrive' then
-    if v_ride.driver_id <> v_driver_id then raise exception 'Not your ride'; end if;
-    if v_ride.status <> 'accepted' then raise exception 'Invalid status'; end if;
+    if v_driver_id is null then raise exception 'Chưa đăng nhập tài xế'; end if;
+    if v_ride.driver_id is distinct from v_driver_id then raise exception 'Không phải chuyến của bạn'; end if;
+    if v_ride.status <> 'accepted' then raise exception 'Trạng thái chuyến không hợp lệ'; end if;
     update public.rides set status = 'driver_arrived', arrived_at = timezone('utc', now())
     where id = p_ride_id returning * into v_ride;
 
   elsif p_action = 'start' then
-    if v_ride.driver_id <> v_driver_id then raise exception 'Not your ride'; end if;
-    if v_ride.status <> 'driver_arrived' then raise exception 'Invalid status'; end if;
+    if v_driver_id is null then raise exception 'Chưa đăng nhập tài xế'; end if;
+    if v_ride.driver_id is distinct from v_driver_id then raise exception 'Không phải chuyến của bạn'; end if;
+    if v_ride.status <> 'driver_arrived' then raise exception 'Trạng thái chuyến không hợp lệ'; end if;
     if v_ride.otp_required then
       if p_otp is null or p_otp <> v_ride.otp_code then
-        raise exception 'Invalid OTP';
+        raise exception 'Mã PIN không đúng';
       end if;
     end if;
     update public.rides set status = 'in_progress', started_at = timezone('utc', now())
     where id = p_ride_id returning * into v_ride;
 
   elsif p_action = 'complete' then
-    if v_ride.driver_id <> v_driver_id then raise exception 'Not your ride'; end if;
-    if v_ride.status <> 'in_progress' then raise exception 'Invalid status'; end if;
+    if v_driver_id is null then raise exception 'Chưa đăng nhập tài xế'; end if;
+    if v_ride.driver_id is distinct from v_driver_id then raise exception 'Không phải chuyến của bạn'; end if;
+    if v_ride.status <> 'in_progress' then raise exception 'Trạng thái chuyến không hợp lệ'; end if;
     update public.rides set
       status = 'completed',
       completed_at = timezone('utc', now()),
@@ -1019,13 +1034,15 @@ begin
     where id = p_ride_id returning * into v_ride;
 
   elsif p_action = 'cancel' then
-    if v_ride.rider_id <> auth.uid() and v_ride.driver_id <> auth.uid() and not public.is_staff() then
-      raise exception 'Forbidden';
+    if v_ride.rider_id <> auth.uid()
+       and v_ride.driver_id is distinct from auth.uid()
+       and not public.is_staff() then
+      raise exception 'Không có quyền hủy chuyến';
     end if;
     update public.rides set status = 'cancelled', cancelled_at = timezone('utc', now())
     where id = p_ride_id returning * into v_ride;
   else
-    raise exception 'Unknown action';
+    raise exception 'Hành động không hỗ trợ';
   end if;
 
   if p_lat is not null and p_lng is not null and v_driver_id is not null then
@@ -1963,7 +1980,7 @@ grant execute on function public.track_ride_by_token(text) to anon, authenticate
 grant execute on function public.track_order_by_token(text) to anon, authenticated;
 grant execute on function public.estimate_ride_fare(uuid, uuid, int, int) to authenticated;
 grant execute on function public.create_ride(uuid, uuid, jsonb, public.payment_method, boolean, boolean, timestamptz, bigint, text) to authenticated;
-grant execute on function public.transition_ride(uuid, text, text, double precision, double precision) to authenticated;
+grant execute on function public.transition_ride(uuid, text, text, double precision, double precision, jsonb) to authenticated;
 grant execute on function public.place_fare_bid(uuid, bigint, text) to authenticated;
 grant execute on function public.accept_fare_bid(uuid, uuid) to authenticated;
 grant execute on function public.validate_promo(text, text, uuid, uuid, bigint) to authenticated, anon;

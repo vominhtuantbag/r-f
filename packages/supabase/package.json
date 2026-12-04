@@ -10,7 +10,8 @@
     "./realtime": "./src/realtime.ts",
     "./rpc": "./src/rpc.ts",
     "./mock": "./src/mock/index.ts",
-    "./auth": "./src/auth/index.ts"
+    "./auth": "./src/auth/index.ts",
+    "./platformSettings": "./src/platformSettings.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit -p tsconfig.json"

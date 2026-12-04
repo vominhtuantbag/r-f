@@ -2,17 +2,11 @@ import React from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import { GOXE } from '../../../theme/goxe';
 
-export function BrandHeader({
-  brandName,
-  marketLabel,
-}: {
-  brandName: string;
-  marketLabel: string;
-}) {
+export function BrandHeader({ brandName }: { brandName: string }) {
   return (
     <View style={styles.wrap}>
       <Text style={styles.brand}>{brandName.toUpperCase()}</Text>
-      <Text style={styles.sub}>Siêu ứng dụng tại {marketLabel}</Text>
+      <Text style={styles.sub}>Nhanh hỏa tốc</Text>
     </View>
   );
 }
@@ -21,7 +15,7 @@ const styles = StyleSheet.create({
   wrap: {
     alignItems: 'center',
     paddingTop: 8,
-    paddingBottom: 14,
+    paddingBottom: 10,
   },
   brand: {
     fontSize: 34,

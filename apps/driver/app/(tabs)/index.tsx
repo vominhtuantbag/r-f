@@ -1,73 +1,373 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ActivityIndicator,
   Alert,
-  FlatList,
+  Platform,
   Pressable,
   StyleSheet,
-  Switch,
   Text,
-  TextInput,
   View,
 } from 'react-native';
-import { useRouter } from 'expo-router';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useRouter, type Href } from 'expo-router';
+import { ensureSupabaseSession, getSupabase, subscribeRidesFeed } from '@ridefood/supabase';
 import { OtpModal } from '@ridefood/ui';
 import type { Ride } from '@ridefood/types';
-import { formatMoney } from '@ridefood/utils';
-import { useApi, useAuth, useTheme } from '../../src/providers/AppProviders';
+import { ApiClientError } from '@ridefood/api';
+import {
+  useDriverVerification,
+  useRefreshVerificationOnFocus,
+} from '../../src/features/onboarding/VerificationContext';
+import {
+  DriverHomeView,
+  isFoodOrder,
+  type DriverHomeStats,
+  type DriverServiceKey,
+  type IncomingHomeItem,
+} from '../../src/features/home';
+import { mapRideToIncoming } from '../../src/features/home/mapRideToIncoming';
+import { useDriverMapLocation } from '../../src/features/home/useDriverMapLocation';
+import type { IncomingFoodOrder } from '../../src/features/home/incomingTypes';
+import { ActiveTripOverlay } from '../../src/features/trip/ActiveTripOverlay';
+import {
+  clearActiveTripSession,
+  getActiveTripSession,
+  isMockTripId,
+  setActiveTripSession,
+} from '../../src/features/trip/activeTripSession';
+import type { ActiveTripData, ActiveTripPhase } from '../../src/features/trip';
+import { mapRideToActiveTrip } from '../../src/features/trip';
+import { useActiveDriverRideSessionOptional } from '../../src/features/trip/context/ActiveDriverRideSessionContext';
+import { useBlockLeaveActiveRide } from '../../src/features/trip/hooks/useBlockLeaveActiveRide';
+import { phaseForDriverRecovery } from '../../src/features/trip/lib/activeDriverRideSession';
+import { useApi, useAuth } from '../../src/providers/AppProviders';
+import { BRAND } from '../../src/theme/brand';
+import { notifyIncomingRide } from '../../src/lib/rideAlerts';
 import {
   dropoffAddress,
   isActiveTrip,
+  isCancelledRide,
   isIncomingRequest,
   nextTransitionAction,
   pickupAddress,
+  RIDER_CANCELLED_ALERT,
+  shouldAlertRiderCancelled,
   transitionLabel,
 } from '../../src/lib/rideTrip';
+import { isRecoverableDriverRide } from '@ridefood/types';
+import { useFocusEffect } from '@react-navigation/native';
+
+const EMPTY_STATS: DriverHomeStats = {
+  todayEarningsMinor: 0,
+  tripCount: 0,
+  rating: 0,
+};
+
+/** Alert RN-web thường nuốt — dùng window.alert trên web. */
+function notifyDriver(title: string, message: string): void {
+  console.warn(`[driver] ${title}: ${message}`);
+  if (Platform.OS === 'web' && typeof window !== 'undefined') {
+    window.alert(`${title}\n\n${message}`);
+    return;
+  }
+  Alert.alert(title, message);
+}
+
+function errorMessage(error: unknown, fallback: string): string {
+  if (error instanceof ApiClientError) return error.message;
+  if (error instanceof Error && error.message.trim()) return error.message;
+  return fallback;
+}
 
 export default function DriverDashboard() {
-  const theme = useTheme();
   const router = useRouter();
-  const insets = useSafeAreaInsets();
   const { api } = useApi();
-  const { user, online, setOnline, market } = useAuth();
+  const { user, online, market, tokens } = useAuth();
+  const driverSession = useActiveDriverRideSessionOptional();
+  /** Khóa overlay — không đóng vì lỗi mạng / refetch (tránh vòng Nhận chuyến). */
+  const pinnedRideIdRef = useRef<string | null>(null);
+  const {
+    canGoOnline,
+    verificationStatus,
+    setOnlineSafe,
+    refresh: refreshVerification,
+  } = useDriverVerification();
+  useRefreshVerificationOnFocus();
+
   const [rides, setRides] = useState<Ride[]>([]);
-  const [bidAmounts, setBidAmounts] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [otpVisible, setOtpVisible] = useState(false);
   const [otpRide, setOtpRide] = useState<Ride | null>(null);
   const [otpError, setOtpError] = useState<string | null>(null);
   const [actionLoading, setActionLoading] = useState(false);
-  const styles = useMemo(() => createStyles(theme), [theme]);
+  const [activeService, setActiveService] = useState<DriverServiceKey>('ride');
+  const [stats, setStats] = useState<DriverHomeStats>(EMPTY_STATS);
+  const [declinedIds, setDeclinedIds] = useState<Set<string>>(() => new Set());
+  const [foodItems, setFoodItems] = useState<IncomingFoodOrder[]>([]);
+  const [overlayTrip, setOverlayTrip] = useState<ActiveTripData | null>(null);
+  const [overlayPhase, setOverlayPhase] =
+    useState<ActiveTripPhase>('ARRIVING_PICKUP');
+  const [onlineBusy, setOnlineBusy] = useState(false);
 
   const driverId = user?.id ?? '';
+  const notifiedIds = useRef(new Set<string>());
+  const { mapCenter } = useDriverMapLocation(market?.center ?? null);
 
-  const load = useCallback(async () => {
-    setLoading(true);
+  const unsettledOverlay = Boolean(
+    overlayTrip &&
+      (driverSession?.activeRide
+        ? isRecoverableDriverRide(driverSession.activeRide, driverId)
+        : overlayPhase !== 'TRIP_COMPLETE' &&
+          overlayPhase !== 'IDLE_SEARCHING'),
+  );
+  useBlockLeaveActiveRide(unsettledOverlay);
+
+  // Khôi phục: ưu tiên route /ride/[id]; overlay chỉ nếu session RAM còn và chưa navigate
+  useEffect(() => {
+    const fromCtx = driverSession?.activeRide;
+    if (fromCtx && isRecoverableDriverRide(fromCtx, driverId)) {
+      pinnedRideIdRef.current = fromCtx.id;
+      router.replace(`/ride/${fromCtx.id}` as Href);
+      return;
+    }
+    const session = getActiveTripSession();
+    if (!session || overlayTrip) return;
+    if (isMockTripId(session.rideId)) return;
+    router.replace(`/ride/${session.rideId}` as Href);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- hydrate / recovery lần đầu
+  }, [driverSession?.activeRide?.id, driverId]);
+
+  useEffect(() => {
+    if (canGoOnline || verificationStatus === 'approved') return;
+    const t = setInterval(() => {
+      void refreshVerification();
+    }, 8_000);
+    return () => clearInterval(t);
+  }, [canGoOnline, verificationStatus, refreshVerification]);
+
+  const load = useCallback(async (opts?: { silent?: boolean }) => {
+    if (!canGoOnline) {
+      setRides([]);
+      setLoading(false);
+      setBusyId(null);
+      return;
+    }
+    if (!opts?.silent) setLoading(true);
     try {
       const res = await api.rides.list();
-      setRides(res.data);
+      setRides((prev) => {
+        const byId = new Map(res.data.map((r) => [r.id, r]));
+        // Giữ chuyến accepted/local mới hơn nếu list chưa kịp (tránh tụt về searching)
+        for (const local of prev) {
+          if (!isRecoverableDriverRide(local, driverId)) {
+            continue;
+          }
+          const remote = byId.get(local.id);
+          if (
+            !remote ||
+            remote.status === 'searching' ||
+            remote.status === 'bidding' ||
+            (Date.parse(local.updatedAt) || 0) > (Date.parse(remote.updatedAt) || 0)
+          ) {
+            byId.set(local.id, local);
+          }
+        }
+        return [...byId.values()];
+      });
+      const completedToday = res.data.filter((r) => {
+        if (r.status !== 'completed') return false;
+        const day = new Date(r.updatedAt ?? r.createdAt).toDateString();
+        return day === new Date().toDateString();
+      });
+      setStats((prev) => ({
+        ...prev,
+        todayEarningsMinor:
+          completedToday.length > 0
+            ? completedToday.reduce(
+                (sum, r) => sum + (r.finalFareMinor ?? r.estimatedFareMinor ?? 0),
+                0,
+              ) || prev.todayEarningsMinor
+            : prev.todayEarningsMinor,
+        tripCount:
+          completedToday.length > 0 ? completedToday.length : prev.tripCount,
+      }));
+    } catch {
+      /* giữ list cũ — luôn tắt spinner ở finally */
     } finally {
-      setLoading(false);
+      if (!opts?.silent) setLoading(false);
     }
-  }, [api.rides]);
+  }, [api.rides, canGoOnline, driverId]);
 
   useEffect(() => {
     void load();
   }, [load]);
 
+  // Về Home (focus) → refresh feed + earnings, tắt spinner kẹt
+  useFocusEffect(
+    useCallback(() => {
+      pinnedRideIdRef.current = null;
+      setBusyId(null);
+      setLoading(false);
+      void load({ silent: true });
+    }, [load]),
+  );
+
+  // Session realtime/poll báo cancelled khi đang ở Home
+  useEffect(() => {
+    const cancelledId = driverSession?.lastCancelledRideId;
+    if (!cancelledId) return;
+    pinnedRideIdRef.current = null;
+    setBusyId(null);
+    setOverlayTrip(null);
+    clearActiveTripSession();
+    driverSession?.clearActiveRide();
+    driverSession?.ackCancelledRide();
+    if (shouldAlertRiderCancelled(cancelledId)) {
+      notifyDriver(RIDER_CANCELLED_ALERT.title, RIDER_CANCELLED_ALERT.message);
+    }
+    void load({ silent: true });
+  }, [driverSession, driverSession?.lastCancelledRideId, load]);
+
+  useEffect(() => {
+    if (!online || !canGoOnline) return;
+
+    const maybeNotify = (row: {
+      id?: string;
+      code?: string;
+      status?: string;
+      driver_id?: string | null;
+      is_parcel?: boolean | null;
+    }) => {
+      const id = row.id;
+      if (!id || notifiedIds.current.has(id)) return;
+
+      const isBroadcast =
+        (row.status === 'searching' || row.status === 'bidding') && row.driver_id == null;
+      const isAssignedToMe =
+        row.driver_id === driverId && (row.status === 'accepted' || row.status === 'searching');
+
+      if (!isBroadcast && !isAssignedToMe) return;
+
+      notifiedIds.current.add(id);
+      notifyIncomingRide({
+        code: row.code ?? id.slice(0, 8),
+        isParcel: Boolean(row.is_parcel),
+        assigned: isAssignedToMe,
+      });
+      void load();
+    };
+
+    const sub = subscribeRidesFeed(({ eventType, row }) => {
+      if (eventType !== 'INSERT' && eventType !== 'UPDATE') return;
+      maybeNotify(
+        row as {
+          id?: string;
+          code?: string;
+          status?: string;
+          driver_id?: string | null;
+          is_parcel?: boolean | null;
+        },
+      );
+    });
+
+    const poll = setInterval(() => {
+      void (async () => {
+        try {
+          const res = await api.rides.list();
+          setRides(res.data);
+          for (const ride of res.data) {
+            if (
+              !isIncomingRequest(ride) &&
+              !(ride.driverId === driverId && ride.status === 'accepted')
+            ) {
+              continue;
+            }
+            if (notifiedIds.current.has(ride.id)) continue;
+            const created = Date.parse(ride.createdAt);
+            if (!Number.isFinite(created) || Date.now() - created > 120_000) {
+              notifiedIds.current.add(ride.id);
+              continue;
+            }
+            notifiedIds.current.add(ride.id);
+            notifyIncomingRide({
+              code: ride.code,
+              isParcel: Boolean(ride.isParcel),
+              assigned: ride.driverId === driverId,
+            });
+          }
+        } catch {
+          // keep polling
+        }
+      })();
+    }, 8_000);
+
+    return () => {
+      void sub.unsubscribe();
+      clearInterval(poll);
+    };
+  }, [online, load, driverId, api.rides, canGoOnline]);
+
   const toggleOnline = async (value: boolean) => {
-    setOnline(value);
+    if (onlineBusy) return;
+    setOnlineBusy(true);
     try {
-      await api.driver.setOnline(value, market?.center);
-    } catch {
-      // mock always succeeds
+      // Không await permission — tránh chặn gạt Trực tuyến trên Web
+      if (
+        value &&
+        typeof window !== 'undefined' &&
+        'Notification' in window &&
+        Notification.permission === 'default'
+      ) {
+        void Notification.requestPermission();
+      }
+      await setOnlineSafe(value);
+    } finally {
+      setOnlineBusy(false);
     }
   };
 
+  // Banner hồ sơ chỉ khi chưa duyệt. Đã duyệt (kể cả đang Ngoại tuyến) → không hiện thông báo.
+  const isApproved =
+    verificationStatus === 'approved' || canGoOnline;
+  const locked = !isApproved;
+  const lockTitle = !isApproved
+    ? verificationStatus === 'rejected'
+      ? 'Hồ sơ bị từ chối'
+      : verificationStatus === 'pending'
+        ? 'Chờ duyệt hồ sơ'
+        : 'Hoàn tất hồ sơ'
+    : null;
+  const lockBody = !isApproved
+    ? verificationStatus === 'rejected'
+      ? 'Vui lòng cập nhật Giấy tờ hồ sơ và Yêu cầu phương tiện rồi gửi lại.'
+      : verificationStatus === 'pending'
+        ? 'Tài khoản đang ở chế độ chỉ xem — chưa thể nhận chuyến hoặc bật Trực tuyến.'
+        : 'Bạn cần hoàn tất Giấy tờ hồ sơ và Yêu cầu phương tiện trước khi hoạt động.'
+    : null;
+
   const activeTrip = rides.find((r) => isActiveTrip(r, driverId));
-  const incoming = rides.filter(isIncomingRequest);
+  const liveIncoming = useMemo(
+    () => rides.filter(isIncomingRequest).filter((r) => !declinedIds.has(r.id)),
+    [rides, declinedIds],
+  );
+
+  const incomingItems: IncomingHomeItem[] = useMemo(() => {
+    const visible = <T extends { id: string }>(list: T[]) =>
+      list.filter((x) => !declinedIds.has(x.id));
+
+    if (activeService === 'food') {
+      return visible(foodItems);
+    }
+
+    // Chỉ hiển thị chuyến thật từ API/Supabase — không fallback mock-ride-*
+    // (nhận mock không ghi shared ride_id → Rider đứng yên).
+    const liveRides = liveIncoming.filter((r) => {
+      if (activeService === 'parcel') return r.isParcel && !r.isIntercity;
+      if (activeService === 'intercity') return r.isIntercity;
+      return !r.isParcel && !r.isIntercity;
+    });
+
+    return liveRides.map((r, i) => mapRideToIncoming(r, i));
+  }, [activeService, declinedIds, foodItems, liveIncoming]);
 
   const runTransition = async (
     ride: Ride,
@@ -92,144 +392,264 @@ export default function DriverDashboard() {
 
   const onTripAction = (ride: Ride) => {
     const action = nextTransitionAction(ride);
-    if (!action || action === 'cancel') return;
-    if (action === 'start' && ride.otpRequired) {
-      setOtpRide(ride);
-      setOtpVisible(true);
+    if (!action) return;
+    // PIN xác thực nằm trên sheet AT_PICKUP — mở overlay thay vì modal riêng
+    if (action === 'start') {
+      openTripOverlay(mapRideToActiveTrip(ride, 'Khách'), 'AT_PICKUP');
+      return;
+    }
+    if (action === 'arrive') {
+      openTripOverlay(mapRideToActiveTrip(ride, 'Khách'), 'ARRIVING_PICKUP');
       return;
     }
     void runTransition(ride, action);
   };
 
-  const placeBid = async (ride: Ride) => {
-    const raw = bidAmounts[ride.id] ?? String(ride.estimatedFareMinor);
-    const amountMinor = Number(raw.replace(/\D/g, '')) || ride.estimatedFareMinor;
-    setBusyId(ride.id);
-    try {
-      await api.bidding.create({ rideId: ride.id, amountMinor, message: 'Tôi sẵn sàng' });
-      await load();
-    } finally {
-      setBusyId(null);
+  const onDeclineItem = (item: IncomingHomeItem) => {
+    setDeclinedIds((prev) => new Set(prev).add(item.id));
+    if (isFoodOrder(item)) {
+      setFoodItems((prev) => prev.filter((x) => x.id !== item.id));
     }
   };
 
-  const acceptFixed = async (ride: Ride) => {
-    setBusyId(ride.id);
-    try {
-      await api.rides.transition(ride.id, { action: 'accept' });
-      await load();
-    } finally {
-      setBusyId(null);
-    }
-  };
+  const openTripOverlay = useCallback(
+    (
+      trip: ActiveTripData,
+      phase: ActiveTripPhase = 'ARRIVING_PICKUP',
+    ) => {
+      setActiveTripSession(trip, phase);
+      // Canonical UI: màn /ride/[id] (F5/recovery ổn định)
+      router.replace(`/ride/${trip.rideId}` as Href);
+    },
+    [router],
+  );
+
+  const commitAcceptedRide = useCallback(
+    (accepted: Ride, customerName: string) => {
+      // RPC-first: gắn active trip ngay từ ride trả về (kèm otpCode)
+      setRides((prev) => {
+        const exists = prev.some((r) => r.id === accepted.id);
+        if (!exists) return [accepted, ...prev];
+        return prev.map((r) => (r.id === accepted.id ? accepted : r));
+      });
+      const trip = mapRideToActiveTrip(accepted, customerName);
+      setActiveTripSession(trip, 'ARRIVING_PICKUP');
+      driverSession?.setActiveRide(accepted);
+      router.replace(`/ride/${accepted.id}` as Href);
+    },
+    [driverSession, router],
+  );
+
+  const onAcceptItem = useCallback(
+    async (item: IncomingHomeItem) => {
+      if (pinnedRideIdRef.current && pinnedRideIdRef.current !== item.id) {
+        notifyDriver('Đang có chuyến', 'Hãy hoàn tất chuyến hiện tại trước.');
+        return;
+      }
+      setBusyId(item.id);
+      try {
+        if (isFoodOrder(item)) {
+          setFoodItems((prev) => prev.filter((x) => x.id !== item.id));
+          setDeclinedIds((prev) => new Set(prev).add(item.id));
+          notifyDriver('Đã nhận đơn', `Bạn đã nhận đơn ${item.orderCode}.`);
+          return;
+        }
+
+        if (isMockTripId(item.id)) {
+          notifyDriver(
+            'Chuyến demo',
+            'Không thể nhận chuyến giả lập. Hãy đợi yêu cầu thật từ khách đang tìm tài xế.',
+          );
+          return;
+        }
+
+        // Session Supabase (persist) hoặc JWT app — bắt buộc trước accept
+        let sessionOk = await ensureSupabaseSession(tokens);
+        if (!sessionOk) {
+          try {
+            const { data } = await getSupabase().auth.getUser();
+            sessionOk = Boolean(data.user?.id);
+          } catch {
+            sessionOk = false;
+          }
+        }
+        if (!sessionOk) {
+          notifyDriver(
+            'Phiên đăng nhập',
+            'Chưa có phiên Supabase. Đăng xuất → đăng nhập lại, rồi bấm Nhận chuyến.',
+          );
+          return;
+        }
+
+        let accepted: Ride | null = null;
+        let lastError: unknown = null;
+
+        try {
+          const res = await api.rides.transition(item.id, {
+            action: 'accept',
+          });
+          if (res?.data?.id) {
+            accepted = res.data;
+          } else {
+            lastError = new Error('Phản hồi nhận chuyến trống');
+          }
+        } catch (e) {
+          lastError = e;
+          console.warn('[driver] accept failed', e);
+        }
+
+        // Một lần reconcile GET nếu RPC chưa trả ride đủ
+        if (!accepted) {
+          try {
+            const check = await api.rides.get(item.id);
+            if (
+              ['accepted', 'driver_arrived', 'in_progress'].includes(
+                check.data.status,
+              ) &&
+              (check.data.driverId === driverId || Boolean(check.data.driverId))
+            ) {
+              accepted = {
+                ...check.data,
+                driverId: check.data.driverId ?? driverId ?? null,
+              };
+            } else if (isCancelledRide(check.data)) {
+              notifyDriver(
+                RIDER_CANCELLED_ALERT.title,
+                RIDER_CANCELLED_ALERT.message,
+              );
+              setDeclinedIds((prev) => new Set(prev).add(item.id));
+              void load({ silent: true });
+              return;
+            }
+          } catch {
+            /* keep lastError */
+          }
+        }
+
+        if (!accepted) {
+          notifyDriver(
+            'Không nhận được chuyến',
+            errorMessage(
+              lastError,
+              'Máy chủ chưa ghi nhận. Rider vẫn đang tìm tài xế — thử lại.',
+            ),
+          );
+          return;
+        }
+
+        if (isCancelledRide(accepted)) {
+          notifyDriver(
+            RIDER_CANCELLED_ALERT.title,
+            RIDER_CANCELLED_ALERT.message,
+          );
+          setDeclinedIds((prev) => new Set(prev).add(accepted!.id));
+          void load({ silent: true });
+          return;
+        }
+
+        pinnedRideIdRef.current = accepted.id;
+        setDeclinedIds((prev) => new Set(prev).add(accepted!.id));
+        // Tắt spinner trước khi navigate — tránh kẹt 25s+ trên thẻ
+        setBusyId(null);
+        commitAcceptedRide(accepted, item.customerName);
+        void load({ silent: true });
+      } catch (e) {
+        notifyDriver('Lỗi', errorMessage(e, 'Không nhận được chuyến'));
+      } finally {
+        setBusyId(null);
+      }
+    },
+    [api.rides, commitAcceptedRide, driverId, load, tokens],
+  );
+
+  const activeTripSlot =
+    !locked && activeTrip ? (
+      <View style={styles.activeCard}>
+        <Text style={styles.activeTitle}>Chuyến đang chạy · {activeTrip.code}</Text>
+        <Text style={styles.activeMeta}>
+          {pickupAddress(activeTrip)} → {dropoffAddress(activeTrip)}
+        </Text>
+        {nextTransitionAction(activeTrip) ? (
+          <Pressable
+            style={styles.activeBtn}
+            onPress={() => onTripAction(activeTrip)}
+            disabled={actionLoading}
+          >
+            <Text style={styles.activeBtnLabel}>
+              {transitionLabel(nextTransitionAction(activeTrip) ?? 'complete')}
+            </Text>
+          </Pressable>
+        ) : null}
+        <Pressable
+          onPress={() => {
+            const phase = phaseForDriverRecovery(activeTrip);
+            setActiveTripSession(mapRideToActiveTrip(activeTrip, 'Khách'), phase);
+            driverSession?.setActiveRide(activeTrip);
+            router.replace(`/ride/${activeTrip.id}` as Href);
+          }}
+        >
+          <Text style={styles.activeLink}>Mở bản đồ chuyến →</Text>
+        </Pressable>
+      </View>
+    ) : null;
 
   return (
-    <View style={[styles.root, { paddingTop: insets.top + 8 }]}>
-      <View style={styles.header}>
-        <View>
-          <Text style={styles.brand}>GOXE Driver</Text>
-          <Text style={styles.hello}>Xin chào, {user?.firstName ?? 'Tài xế'}</Text>
-        </View>
-        <View style={styles.onlineRow}>
-          <Text style={styles.onlineLabel}>{online ? 'Đang online' : 'Offline'}</Text>
-          <Switch
-            value={online}
-            onValueChange={(v) => void toggleOnline(v)}
-            trackColor={{ true: theme.colors.primary, false: theme.colors.border }}
-          />
-        </View>
-      </View>
+    <>
+      <DriverHomeView
+        online={online}
+        canGoOnline={canGoOnline}
+        locked={locked}
+        lockTitle={lockTitle}
+        lockBody={lockBody}
+        mapCenter={mapCenter}
+        stats={stats}
+        activeService={activeService}
+        incomingItems={incomingItems}
+        busyId={busyId}
+        feedLoading={loading && online && canGoOnline && activeService !== 'food'}
+        onlineBusy={onlineBusy}
+        onToggleOnline={(v) => void toggleOnline(v)}
+        onSelectService={setActiveService}
+        onOpenMenu={() => router.push('/(tabs)/profile' as Href)}
+        onDeclineItem={onDeclineItem}
+        onAcceptItem={(item) => void onAcceptItem(item)}
+        onUpdateDocs={() => router.push('/onboarding/documents' as Href)}
+        onUpdateVehicle={() => router.push('/onboarding/vehicle' as Href)}
+        sheetHeaderSlot={activeTripSlot}
+      />
 
-      {activeTrip ? (
-        <View style={styles.activeCard}>
-          <Text style={styles.activeTitle}>Chuyến đang chạy · {activeTrip.code}</Text>
-          <Text style={styles.activeMeta}>
-            {pickupAddress(activeTrip)} → {dropoffAddress(activeTrip)}
-          </Text>
-          <Text style={styles.activeMeta}>Trạng thái: {activeTrip.status}</Text>
-          {nextTransitionAction(activeTrip) ? (
-            <Pressable
-              style={styles.activeAction}
-              onPress={() => onTripAction(activeTrip)}
-              disabled={actionLoading}
-            >
-              <Text style={styles.bidBtnLabel}>
-                {transitionLabel(nextTransitionAction(activeTrip) ?? 'complete')}
-              </Text>
-            </Pressable>
-          ) : null}
-          <Pressable onPress={() => router.push({ pathname: '/ride/[id]', params: { id: activeTrip.id } })}>
-            <Text style={styles.activeCta}>Mở bản đồ →</Text>
-          </Pressable>
-        </View>
-      ) : null}
-
-      <Text style={styles.section}>Yêu cầu mới</Text>
-      {!online ? (
-        <Text style={styles.hint}>Bật online để nhận cuốc và đặt giá.</Text>
-      ) : null}
-
-      {loading ? (
-        <ActivityIndicator color={theme.colors.primary} style={{ marginTop: 24 }} />
-      ) : (
-        <FlatList
-          data={incoming}
-          keyExtractor={(item) => item.id}
-          contentContainerStyle={{ paddingBottom: 32, gap: 12 }}
-          ListEmptyComponent={
-            <Text style={styles.empty}>Chưa có yêu cầu. Mock đã seed cuốc bidding.</Text>
-          }
-          renderItem={({ item }) => (
-            <View style={styles.card}>
-              <Text style={styles.cardTitle}>{item.code}</Text>
-              <Text style={styles.cardMeta}>
-                {pickupAddress(item)} → {dropoffAddress(item)}
-              </Text>
-              <Text style={styles.fare}>
-                Ước tính {formatMoney(item.estimatedFareMinor, { currency: item.currency, locale: 'vi' })}
-                {item.pricingMode === 'bidding' ? ' · Đấu giá' : ''}
-              </Text>
-              {item.pricingMode === 'bidding' ? (
-                <View style={styles.bidRow}>
-                  <TextInput
-                    style={styles.bidInput}
-                    keyboardType="number-pad"
-                    placeholder="Giá đề xuất (VND)"
-                    placeholderTextColor={theme.colors.textMuted}
-                    value={bidAmounts[item.id] ?? String(item.estimatedFareMinor)}
-                    onChangeText={(t) => setBidAmounts((prev) => ({ ...prev, [item.id]: t }))}
-                  />
-                  <Pressable
-                    style={styles.bidBtn}
-                    disabled={busyId === item.id}
-                    onPress={() => void placeBid(item)}
-                  >
-                    <Text style={styles.bidBtnLabel}>{busyId === item.id ? '…' : 'Đặt giá'}</Text>
-                  </Pressable>
-                </View>
-              ) : (
-                <Pressable
-                  style={styles.acceptBtn}
-                  disabled={busyId === item.id}
-                  onPress={() => void acceptFixed(item)}
-                >
-                  <Text style={styles.bidBtnLabel}>Nhận cuốc</Text>
-                </Pressable>
-              )}
-              <Pressable onPress={() => router.push({ pathname: '/ride/[id]', params: { id: item.id } })}>
-                <Text style={styles.detailLink}>Chi tiết</Text>
-              </Pressable>
-            </View>
-          )}
+      {overlayTrip ? (
+        <ActiveTripOverlay
+          visible
+          trip={overlayTrip}
+          initialPhase={overlayPhase}
+          onPhaseChange={setOverlayPhase}
+          onClose={() => {
+            // Chỉ thoát sau tất toán / hủy hợp lệ — không nhả chuyến khi Back
+            if (unsettledOverlay) {
+              notifyDriver(
+                'Chuyến đang hoạt động',
+                'Hoàn tất «Trượt kết thúc chuyến» → «Đã nhận tiền mặt» hoặc Hủy chuyến hợp lệ để thoát. Chuyến vẫn thuộc về bạn.',
+              );
+              return;
+            }
+            pinnedRideIdRef.current = null;
+            setBusyId(null);
+            setOverlayTrip(null);
+            setOverlayPhase('ARRIVING_PICKUP');
+            clearActiveTripSession();
+            driverSession?.clearActiveRide();
+            void load({ silent: true });
+          }}
         />
-      )}
+      ) : null}
 
       <OtpModal
         visible={otpVisible}
         mode="input"
-        title="Nhập OTP bắt đầu chuyến"
-        subtitle="Khách đọc mã 4 số (demo: 4821)"
-        confirmLabel="Xác nhận"
+        title="Xác thực mã PIN lên xe"
+        subtitle="Nhập mã PIN 4 số khách đọc để bắt đầu chuyến"
+        confirmLabel="Bắt đầu chuyến"
         loading={actionLoading}
         error={otpError}
         onClose={() => {
@@ -241,77 +661,28 @@ export default function DriverDashboard() {
           if (otpRide) void runTransition(otpRide, 'start', code);
         }}
       />
-    </View>
+    </>
   );
 }
 
-function createStyles(theme: ReturnType<typeof useTheme>) {
-  return StyleSheet.create({
-    root: { flex: 1, backgroundColor: theme.colors.background, paddingHorizontal: 16 },
-    header: {
-      flexDirection: 'row',
-      justifyContent: 'space-between',
-      alignItems: 'center',
-      marginBottom: 16,
-    },
-    brand: { color: theme.colors.primary, fontWeight: '800', fontSize: 13 },
-    hello: { fontSize: 22, fontWeight: '700', color: theme.colors.text },
-    onlineRow: { alignItems: 'flex-end', gap: 4 },
-    onlineLabel: { fontSize: 12, color: theme.colors.textMuted, fontWeight: '600' },
-    activeCard: {
-      backgroundColor: theme.colors.primary,
-      borderRadius: 14,
-      padding: 16,
-      marginBottom: 16,
-    },
-    activeTitle: { color: '#fff', fontWeight: '700', fontSize: 16 },
-    activeMeta: { color: 'rgba(255,255,255,0.85)', marginTop: 4, fontSize: 13 },
-    activeAction: {
-      marginTop: 12,
-      backgroundColor: 'rgba(255,255,255,0.2)',
-      borderRadius: 10,
-      paddingVertical: 12,
-      alignItems: 'center',
-    },
-    activeCta: { color: '#fff', marginTop: 10, fontWeight: '700' },
-    section: { fontSize: 17, fontWeight: '700', color: theme.colors.text, marginBottom: 8 },
-    hint: { color: theme.colors.textMuted, marginBottom: 12 },
-    empty: { color: theme.colors.textMuted, marginTop: 24, textAlign: 'center' },
-    card: {
-      backgroundColor: theme.colors.surface,
-      borderRadius: 14,
-      padding: 14,
-      borderWidth: 1,
-      borderColor: theme.colors.border,
-    },
-    cardTitle: { fontWeight: '700', color: theme.colors.text, fontSize: 16 },
-    cardMeta: { color: theme.colors.textMuted, marginTop: 4, fontSize: 13 },
-    fare: { marginTop: 8, fontWeight: '600', color: theme.colors.primary },
-    bidRow: { flexDirection: 'row', gap: 8, marginTop: 12 },
-    bidInput: {
-      flex: 1,
-      borderWidth: 1,
-      borderColor: theme.colors.border,
-      borderRadius: 10,
-      paddingHorizontal: 12,
-      paddingVertical: 10,
-      color: theme.colors.text,
-      backgroundColor: theme.colors.surfaceMuted,
-    },
-    bidBtn: {
-      backgroundColor: theme.colors.primary,
-      borderRadius: 10,
-      paddingHorizontal: 16,
-      justifyContent: 'center',
-    },
-    acceptBtn: {
-      marginTop: 12,
-      backgroundColor: theme.colors.primary,
-      borderRadius: 10,
-      paddingVertical: 12,
-      alignItems: 'center',
-    },
-    bidBtnLabel: { color: '#fff', fontWeight: '700' },
-    detailLink: { marginTop: 10, color: theme.colors.primary, fontWeight: '600' },
-  });
-}
+const styles = StyleSheet.create({
+  activeCard: {
+    backgroundColor: BRAND.tealSoft,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: '#B7E4E9',
+    padding: 12,
+    marginBottom: 4,
+  },
+  activeTitle: { fontWeight: '800', fontSize: 14, color: BRAND.tealDark },
+  activeMeta: { marginTop: 4, fontSize: 12, color: '#64748B', lineHeight: 17 },
+  activeBtn: {
+    marginTop: 10,
+    backgroundColor: BRAND.tealDark,
+    borderRadius: 10,
+    paddingVertical: 10,
+    alignItems: 'center',
+  },
+  activeBtnLabel: { color: '#fff', fontWeight: '700', fontSize: 13 },
+  activeLink: { marginTop: 8, color: BRAND.tealDark, fontWeight: '700', fontSize: 13 },
+});

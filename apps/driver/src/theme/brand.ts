@@ -1,0 +1,22 @@
+/** Visual tokens — Hỏa Tiễn Driver (teal primary). */
+export const BRAND = {
+  teal: '#24B8C4',
+  tealDark: '#1BA8B5',
+  tealSoft: '#EBF9FA',
+  tealSoftStrong: '#D5F0F3',
+  gradientTop: '#E8F7F8',
+  gradientMid: '#F7FBFC',
+  gradientBottom: '#FFFFFF',
+  bg: '#F8FAFC',
+  surface: '#FFFFFF',
+  surfaceMuted: '#F1F5F9',
+  text: '#0F172A',
+  textSecondary: '#1E293B',
+  textMuted: '#64748B',
+  textSub: '#64748B',
+  border: '#E2E8F0',
+  borderAlt: '#DCE5E7',
+  danger: '#E53935',
+  tagline: 'nhanh hỏa tốc',
+  hotline: '0947128158',
+} as const;

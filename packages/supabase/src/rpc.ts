@@ -11,6 +11,22 @@ function clientOr(c?: RideFoodSupabase) {
   return c ?? getSupabase();
 }
 
+/** PostgrestError đôi khi là plain object (không instanceof Error) — luôn lấy message thật. */
+function throwRpcError(error: unknown, fallback: string): never {
+  const e = error as {
+    message?: string;
+    details?: string | null;
+    hint?: string | null;
+    code?: string;
+  } | null;
+  const parts = [e?.message, e?.details, e?.hint]
+    .map((x) => (typeof x === 'string' ? x.trim() : ''))
+    .filter(Boolean);
+  const err = new Error(parts.join(' — ') || fallback);
+  (err as Error & { code?: string }).code = e?.code;
+  throw err;
+}
+
 export async function rpcEstimateFare(
   args: {
     marketId: string;
@@ -26,7 +42,7 @@ export async function rpcEstimateFare(
     p_distance_meters: args.distanceMeters,
     p_duration_seconds: args.durationSeconds,
   });
-  if (error) throw error;
+  if (error) throwRpcError(error, 'estimate_ride_fare failed');
   return Array.isArray(data) ? data[0] : data;
 }
 
@@ -50,14 +66,91 @@ export async function rpcCreateRide(args: CreateRideRpcArgs, client?: RideFoodSu
     p_offered_fare_minor: args.p_offered_fare_minor,
     p_notes: args.p_notes,
   });
-  if (error) throw error;
+  if (error) throwRpcError(error, 'create_ride failed');
   return data;
 }
 
 export async function rpcTransitionRide(args: TransitionRideRpcArgs, client?: RideFoodSupabase) {
-  const { data, error } = await clientOr(client).rpc('transition_ride', args);
-  if (error) throw error;
+  // Named args + p_meta luôn gửi → khớp đúng 1 signature 6 tham số (tránh overload PostgREST)
+  const { data, error } = await clientOr(client).rpc('transition_ride', {
+    p_ride_id: args.p_ride_id,
+    p_action: args.p_action,
+    p_otp: args.p_otp ?? null,
+    p_lat: args.p_lat ?? null,
+    p_lng: args.p_lng ?? null,
+    p_meta: (args.p_meta ?? {}) as Json,
+  });
+  if (error) throwRpcError(error, 'transition_ride failed');
+  // PostgREST có thể trả 1 row hoặc mảng 1 phần tử
+  if (Array.isArray(data)) return data[0] ?? null;
   return data;
+}
+
+/** Named lifecycle wrappers — cùng kết quả với transition_ride, API rõ ràng hơn. */
+export async function rpcAcceptRide(
+  args: { rideId: string; lat?: number | null; lng?: number | null },
+  client?: RideFoodSupabase,
+) {
+  const { data, error } = await clientOr(client).rpc('accept_ride', {
+    p_ride_id: args.rideId,
+    p_lat: args.lat ?? null,
+    p_lng: args.lng ?? null,
+  });
+  if (error) throwRpcError(error, 'accept_ride failed');
+  return Array.isArray(data) ? data[0] ?? null : data;
+}
+
+export async function rpcDriverArrived(
+  args: { rideId: string; lat?: number | null; lng?: number | null },
+  client?: RideFoodSupabase,
+) {
+  const { data, error } = await clientOr(client).rpc('driver_arrived', {
+    p_ride_id: args.rideId,
+    p_lat: args.lat ?? null,
+    p_lng: args.lng ?? null,
+  });
+  if (error) throwRpcError(error, 'driver_arrived failed');
+  return Array.isArray(data) ? data[0] ?? null : data;
+}
+
+export async function rpcStartRide(
+  args: { rideId: string; pin: string; lat?: number | null; lng?: number | null },
+  client?: RideFoodSupabase,
+) {
+  const { data, error } = await clientOr(client).rpc('start_ride', {
+    p_ride_id: args.rideId,
+    p_pin: args.pin,
+    p_lat: args.lat ?? null,
+    p_lng: args.lng ?? null,
+  });
+  if (error) throwRpcError(error, 'start_ride failed');
+  return Array.isArray(data) ? data[0] ?? null : data;
+}
+
+export async function rpcCompleteRide(
+  args: { rideId: string; lat?: number | null; lng?: number | null },
+  client?: RideFoodSupabase,
+) {
+  const { data, error } = await clientOr(client).rpc('complete_ride', {
+    p_ride_id: args.rideId,
+    p_lat: args.lat ?? null,
+    p_lng: args.lng ?? null,
+  });
+  if (error) throwRpcError(error, 'complete_ride failed');
+  return Array.isArray(data) ? data[0] ?? null : data;
+}
+
+export async function rpcCancelRide(
+  args: { rideId: string; cancelledBy?: string | null; reason?: string | null },
+  client?: RideFoodSupabase,
+) {
+  const { data, error } = await clientOr(client).rpc('cancel_ride', {
+    p_ride_id: args.rideId,
+    p_cancelled_by: args.cancelledBy ?? null,
+    p_reason: args.reason ?? null,
+  });
+  if (error) throwRpcError(error, 'cancel_ride failed');
+  return Array.isArray(data) ? data[0] ?? null : data;
 }
 
 export async function rpcPlaceBid(

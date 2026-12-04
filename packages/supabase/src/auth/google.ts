@@ -57,7 +57,7 @@ export function createMockGoogleAuthSession(options?: {
     email: `google.${role}@goxe.vn`,
     firstName: role === 'rider' ? 'Minh' : base.firstName,
     lastName: role === 'rider' ? 'Nguyễn' : base.lastName,
-    phone: base.phone || '+84900000000',
+    phone: base.phone || '0900000000',
     phoneVerified: true,
     avatarUrl: null,
     marketId:

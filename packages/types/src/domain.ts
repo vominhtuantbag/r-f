@@ -4,7 +4,13 @@ export type UUID = string;
 export type ISODateTime = string;
 export type MoneyMinor = number; // store in minor units (cents/fils)
 
-export type UserRole = 'rider' | 'driver' | 'partner' | 'admin' | 'support_agent';
+export type UserRole =
+  | 'rider'
+  | 'driver'
+  | 'partner'
+  | 'admin'
+  | 'superadmin'
+  | 'support_agent';
 export type PricingMode = 'fixed' | 'bidding';
 export type PaymentMethod =
   | 'cash'
@@ -42,6 +48,13 @@ export type PromoDiscountType = 'percentage' | 'fixed';
 export type PromoAppliesTo = 'rides' | 'food' | 'both';
 export type DocumentVerificationStatus = 'pending' | 'approved' | 'rejected' | 'expired';
 
+/** Overall driver onboarding / Admin document review status. */
+export type DriverVerificationStatus =
+  | 'unsubmitted'
+  | 'pending'
+  | 'approved'
+  | 'rejected';
+
 export interface Currency {
   code: string; // ISO 4217
   symbol: string;
@@ -71,6 +84,10 @@ export interface User {
   locale: string;
   marketId: UUID | null;
   walletBalanceMinor: MoneyMinor;
+  /** Admin portal: key vai trò UI (profiles.staff_role_key). */
+  staffRoleKey?: string | null;
+  /** Admin portal: snapshot permission ids (profiles.staff_permission_ids). */
+  staffPermissionIds?: string[] | null;
   createdAt: ISODateTime;
   updatedAt: ISODateTime;
 }
@@ -128,6 +145,33 @@ export interface RideStop {
   contactPhone?: string;
 }
 
+/** Snapshot tài xế được gán cho Rider khi theo dõi chuyến. */
+export interface AssignedDriverInfo {
+  id: UUID;
+  firstName: string;
+  lastName: string;
+  fullName: string;
+  phone: string | null;
+  avatarUrl: string | null;
+  ratingAvg: number;
+  vehicleLabel: string;
+  vehicleMakeModel: string | null;
+  vehicleColor: string | null;
+  vehiclePlate: string | null;
+  point: GeoPoint | null;
+  heading: number | null;
+}
+
+/** Tin nhắn trong chuyến (Rider ↔ Driver). */
+export interface RideChatMessage {
+  id: UUID;
+  rideId: UUID;
+  senderId: UUID;
+  senderRole: 'rider' | 'driver' | 'system';
+  body: string;
+  createdAt: ISODateTime;
+}
+
 export interface Ride {
   id: UUID;
   code: string;
@@ -147,6 +191,10 @@ export interface Ride {
   finalFareMinor: MoneyMinor | null;
   currency: Currency;
   paymentMethod: PaymentMethod;
+  /** unpaid | paid | failed | refunded — cash stays unpaid until Driver «Đã nhận tiền mặt». */
+  paymentStatus: 'unpaid' | 'paid' | 'failed' | 'refunded';
+  /** Set when Driver confirms cash (or non-cash auto on complete). */
+  cashConfirmedAt: ISODateTime | null;
   promoCodeId: UUID | null;
   subscriptionDiscountMinor: MoneyMinor;
   otpCode: string | null; // 4-digit; null when OTP disabled for market
@@ -159,6 +207,9 @@ export interface Ride {
   startedAt: ISODateTime | null;
   completedAt: ISODateTime | null;
   cancelledAt: ISODateTime | null;
+  /** rider | driver | staff | system — set by cancel_ride / transition cancel */
+  cancelledBy?: 'rider' | 'driver' | 'staff' | 'system' | null;
+  cancelReason?: string | null;
   createdAt: ISODateTime;
   updatedAt: ISODateTime;
 }
@@ -424,15 +475,65 @@ export interface OrderMergeRules {
   sameRestaurantOnly: boolean;
 }
 
+/** Built-in keys + Admin-defined slugs. */
+export type DriverDocType = string;
+
 export interface DriverDocument {
   id: UUID;
   driverId: UUID;
-  type: 'license' | 'id_card' | 'vehicle_registration' | 'insurance' | 'profile_photo';
+  type: DriverDocType;
   fileUrl: string;
   status: DocumentVerificationStatus;
   rejectionReason: string | null;
   expiresAt: ISODateTime | null;
   reviewedAt: ISODateTime | null;
+}
+
+export interface DriverVehicleInfo {
+  serviceKind: string;
+  makeModel: string;
+  plate: string;
+  color: string;
+  photoUrl: string | null;
+}
+
+export interface DriverOnboardingStatus {
+  verificationStatus: DriverVerificationStatus;
+  documentsComplete: boolean;
+  vehicleComplete: boolean;
+  documentsSubmittedAt: ISODateTime | null;
+  vehicleSubmittedAt: ISODateTime | null;
+  vehicle: DriverVehicleInfo | null;
+  canGoOnline: boolean;
+  /** True when both steps already submitted — Home locked until Admin approve. */
+  onboardingSubmitted: boolean;
+  /**
+   * Persisted `drivers.is_online` from live backend.
+   * Used to restore Trực tuyến / Ngoại tuyến after F5 / app kill.
+   */
+  isOnline: boolean;
+}
+
+export interface DriverOnboardingDocConfig {
+  id: string;
+  key: string;
+  name: string;
+  description: string;
+  requiresExpiry: boolean;
+  sortOrder: number;
+}
+
+export interface DriverOnboardingVehicleFieldConfig {
+  id: string;
+  key: string;
+  name: string;
+  dataType: 'text' | 'file' | 'number' | 'date';
+  sortOrder: number;
+}
+
+export interface DriverOnboardingConfig {
+  documents: DriverOnboardingDocConfig[];
+  vehicleFields: DriverOnboardingVehicleFieldConfig[];
 }
 
 export interface WalletTransaction {

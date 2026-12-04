@@ -1,0 +1,221 @@
+.mock {
+  position: relative;
+  width: min(100%, 420px);
+  min-height: 460px;
+  margin-inline: auto;
+}
+
+.mock__glow {
+  position: absolute;
+  inset: 12% 8% 8%;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(249, 115, 22, 0.35), transparent 70%);
+  filter: blur(8px);
+}
+
+.mock__phone {
+  position: absolute;
+  width: 230px;
+  border-radius: 28px;
+  padding: 10px;
+  background: linear-gradient(160deg, #1c1917, #44403c);
+  box-shadow: var(--goxe-shadow);
+}
+
+.mock__phone--back {
+  right: 0;
+  top: 36px;
+  transform: rotate(8deg);
+  opacity: 0.92;
+}
+
+.mock__phone--front {
+  left: 0;
+  top: 0;
+  transform: rotate(-4deg);
+  z-index: 2;
+}
+
+.mock__screen {
+  border-radius: 20px;
+  background: #fff;
+  min-height: 420px;
+  padding: 14px;
+  overflow: hidden;
+}
+
+.mock__bar span {
+  display: block;
+  font-family: var(--font-display);
+  font-weight: 800;
+  font-size: 1rem;
+}
+
+.mock__bar em {
+  display: block;
+  margin-top: 2px;
+  font-style: normal;
+  font-size: 0.72rem;
+  color: var(--goxe-muted);
+}
+
+.mock__search,
+.mock__dish,
+.mock__route,
+.mock__fare,
+.mock__cta {
+  border-radius: 12px;
+}
+
+.mock__search {
+  margin-top: 12px;
+  background: #f5f5f4;
+  color: var(--goxe-muted);
+  font-size: 0.78rem;
+  padding: 0.65rem 0.8rem;
+}
+
+.mock__banner {
+  margin-top: 10px;
+  height: 72px;
+  border-radius: 12px;
+  background: linear-gradient(120deg, #fdba74, #fb923c 45%, #f97316);
+}
+
+.mock__chips {
+  display: flex;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.mock__chips i {
+  font-style: normal;
+  font-size: 0.68rem;
+  font-weight: 700;
+  background: var(--goxe-orange-soft);
+  color: var(--goxe-orange-deep);
+  padding: 0.35rem 0.55rem;
+  border-radius: 999px;
+}
+
+.mock__dish {
+  margin-top: 10px;
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0.65rem 0.7rem;
+  border: 1px solid var(--goxe-line);
+}
+
+.mock__dish b {
+  font-size: 0.8rem;
+}
+
+.mock__dish span {
+  color: var(--goxe-orange-hot);
+  font-weight: 800;
+  font-size: 0.78rem;
+}
+
+.mock__route {
+  margin-top: 12px;
+  border: 1px solid var(--goxe-line);
+  padding: 0.75rem;
+  display: grid;
+  gap: 0.75rem;
+}
+
+.mock__route small {
+  display: block;
+  color: var(--goxe-muted);
+  font-size: 0.68rem;
+}
+
+.mock__route strong {
+  font-size: 0.82rem;
+}
+
+.mock__map {
+  position: relative;
+  margin-top: 10px;
+  height: 140px;
+  border-radius: 14px;
+  background:
+    linear-gradient(90deg, rgba(255, 255, 255, 0.35) 1px, transparent 1px) 0 0 / 22px 22px,
+    linear-gradient(rgba(255, 255, 255, 0.35) 1px, transparent 1px) 0 0 / 22px 22px,
+    linear-gradient(160deg, #d9f99d, #bbf7d0 40%, #fed7aa);
+  overflow: hidden;
+}
+
+.mock__line {
+  position: absolute;
+  left: 22%;
+  top: 28%;
+  width: 58%;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--goxe-orange-hot);
+  transform: rotate(28deg);
+  transform-origin: left center;
+}
+
+.mock__pin {
+  position: absolute;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 3px solid #fff;
+}
+
+.mock__pin--a {
+  left: 18%;
+  top: 24%;
+  background: #16a34a;
+}
+
+.mock__pin--b {
+  right: 16%;
+  bottom: 22%;
+  background: #ef4444;
+}
+
+.mock__fare {
+  margin-top: 10px;
+  background: var(--goxe-orange-soft);
+  padding: 0.7rem 0.8rem;
+}
+
+.mock__fare span {
+  display: block;
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: var(--goxe-orange-deep);
+}
+
+.mock__fare strong {
+  font-size: 0.8rem;
+}
+
+.mock__cta {
+  margin-top: 10px;
+  text-align: center;
+  background: linear-gradient(135deg, var(--goxe-orange-hot), var(--goxe-orange));
+  color: #fff;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  padding: 0.75rem;
+}
+
+@media (max-width: 640px) {
+  .mock {
+    min-height: 400px;
+  }
+
+  .mock__phone {
+    width: 200px;
+  }
+
+  .mock__screen {
+    min-height: 360px;
+  }
+}

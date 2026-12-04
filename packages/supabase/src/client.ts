@@ -38,10 +38,34 @@ export interface CreateSupabaseClientOptions {
   /** Override storage (tests). Defaults to Expo secure/persistent adapter. */
   storage?: AuthStorageAdapter;
   /**
+   * Per-app Auth storage key so Rider/Driver/Admin/Partner can share one browser
+   * origin without stealing each other's refresh tokens.
+   * Defaults from `EXPO_PUBLIC_APP_VARIANT` → `hoatien-{variant}-auth`.
+   */
+  storageKey?: string;
+  /**
    * Detect OAuth redirect tokens in the URL (Web). Disable on native —
    * deep links are handled via `completeGoogleOAuthFromRedirectUrl`.
    */
   detectSessionInUrl?: boolean;
+}
+
+function resolveAuthStorageKey(explicit?: string): string {
+  if (explicit && explicit.trim()) return explicit.trim();
+  // Prefer raw env so we don't depend on getEnv() cache from another variant.
+  const fromProcess =
+    typeof process !== 'undefined'
+      ? String(process.env?.EXPO_PUBLIC_APP_VARIANT ?? '').trim().toLowerCase()
+      : '';
+  const variant = fromProcess || (getEnv().appVariant || 'rider').toLowerCase();
+  const map: Record<string, string> = {
+    rider: 'hoatien-rider-auth',
+    driver: 'hoatien-driver-auth',
+    partner: 'hoatien-partner-auth',
+    admin: 'hoatien-admin-auth',
+    landing: 'hoatien-landing-auth',
+  };
+  return map[variant] ?? `hoatien-${variant}-auth`;
 }
 
 /**
@@ -76,12 +100,15 @@ export function createSupabaseClient(
   const isWeb =
     typeof window !== 'undefined' && typeof document !== 'undefined';
 
+  const storageKey = resolveAuthStorageKey(options.storageKey);
+
   return createClient<Database>(
     options.supabaseUrl ?? env.supabaseUrl,
     anonKey,
     {
       auth: {
         storage,
+        storageKey,
         persistSession,
         autoRefreshToken: !mock,
         detectSessionInUrl: options.detectSessionInUrl ?? (!mock && isWeb),
@@ -93,6 +120,7 @@ export function createSupabaseClient(
       global: {
         headers: {
           'x-ridefood-client': 'expo',
+          'x-ridefood-app': env.appVariant || 'unknown',
         },
       },
     },

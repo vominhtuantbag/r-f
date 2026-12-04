@@ -1,0 +1,8 @@
+node_modules
+.expo
+dist
+.DS_Store
+*.local
+.env
+.env.*.local
+expo-env.d.ts

@@ -17,11 +17,28 @@ export interface FixedFareInput {
   durationMinutes: number;
 }
 
+/**
+ * Làm tròn cước ước tính.
+ * VND: làm tròn về nghìn đồng (27.450 → 27.000, 27.500 → 28.000).
+ */
+export function roundFareMinor(
+  amountMinor: MoneyMinor,
+  currency?: Pick<Currency, 'code'> | null,
+): MoneyMinor {
+  const n = Number(amountMinor);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  const code = currency?.code ?? 'VND';
+  if (code === 'VND') {
+    return Math.round(n / 1000) * 1000;
+  }
+  return Math.round(n);
+}
+
 export function calculateFixedFare(input: FixedFareInput): MoneyMinor {
   const distancePart = Math.round(input.perKmMinor * input.distanceKm);
   const timePart = Math.round(input.perMinuteMinor * input.durationMinutes);
   const raw = input.baseFareMinor + distancePart + timePart;
-  return Math.max(raw, input.minFareMinor);
+  return roundFareMinor(Math.max(raw, input.minFareMinor));
 }
 
 export interface BidBounds {

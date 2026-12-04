@@ -35,7 +35,40 @@ export interface ClientEnv {
   wsBaseUrl: string;
 }
 
+/**
+ * Static process.env.* refs so Expo/Metro can inline EXPO_PUBLIC_* at bundle time.
+ * Dynamic process.env[key] is invisible to the bundler and yields empty keys in web builds.
+ */
+const ENV_INLINE: Record<string, string | undefined> = {
+  EXPO_PUBLIC_MOCK_MODE: process.env.EXPO_PUBLIC_MOCK_MODE,
+  MOCK_MODE: process.env.MOCK_MODE,
+  EXPO_PUBLIC_SUPABASE_URL: process.env.EXPO_PUBLIC_SUPABASE_URL,
+  EXPO_PUBLIC_SUPABASE_ANON_KEY: process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY,
+  EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY: process.env.EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY,
+  EXPO_PUBLIC_API_BASE_URL: process.env.EXPO_PUBLIC_API_BASE_URL,
+  EXPO_PUBLIC_REALTIME_DRIVER: process.env.EXPO_PUBLIC_REALTIME_DRIVER,
+  EXPO_PUBLIC_TRACKING_WEB_BASE_URL: process.env.EXPO_PUBLIC_TRACKING_WEB_BASE_URL,
+  EXPO_PUBLIC_GOOGLE_MAPS_API_KEY: process.env.EXPO_PUBLIC_GOOGLE_MAPS_API_KEY,
+  EXPO_PUBLIC_STRIPE_PUBLISHABLE_KEY: process.env.EXPO_PUBLIC_STRIPE_PUBLISHABLE_KEY,
+  EXPO_PUBLIC_PAYPAL_CLIENT_ID: process.env.EXPO_PUBLIC_PAYPAL_CLIENT_ID,
+  EXPO_PUBLIC_RAZORPAY_KEY_ID: process.env.EXPO_PUBLIC_RAZORPAY_KEY_ID,
+  EXPO_PUBLIC_MYFATOORAH_API_KEY_PUBLIC: process.env.EXPO_PUBLIC_MYFATOORAH_API_KEY_PUBLIC,
+  EXPO_PUBLIC_BRAND_PRIMARY: process.env.EXPO_PUBLIC_BRAND_PRIMARY,
+  EXPO_PUBLIC_BRAND_SECONDARY: process.env.EXPO_PUBLIC_BRAND_SECONDARY,
+  EXPO_PUBLIC_BRAND_NAME: process.env.EXPO_PUBLIC_BRAND_NAME,
+  EXPO_PUBLIC_DEFAULT_LOCALE: process.env.EXPO_PUBLIC_DEFAULT_LOCALE,
+  EXPO_PUBLIC_DEFAULT_CURRENCY: process.env.EXPO_PUBLIC_DEFAULT_CURRENCY,
+  EXPO_PUBLIC_APP_VARIANT: process.env.EXPO_PUBLIC_APP_VARIANT,
+  EXPO_PUBLIC_PUSHER_KEY: process.env.EXPO_PUBLIC_PUSHER_KEY,
+  EXPO_PUBLIC_PUSHER_CLUSTER: process.env.EXPO_PUBLIC_PUSHER_CLUSTER,
+  EXPO_PUBLIC_WS_BASE_URL: process.env.EXPO_PUBLIC_WS_BASE_URL,
+  VERCEL_ENV: process.env.VERCEL_ENV,
+  NODE_ENV: process.env.NODE_ENV,
+};
+
 function read(key: string, fallback = ''): string {
+  const fromInline = ENV_INLINE[key];
+  if (fromInline != null && String(fromInline).trim()) return String(fromInline).trim();
   const fromExpo =
     typeof process !== 'undefined' ? process.env?.[key] : undefined;
   return (fromExpo && String(fromExpo).trim()) || fallback;
@@ -146,17 +179,15 @@ export function detectMockMode(options?: {
 
   if (flag === 'false') {
     if (!configured) {
-      // Never hard-crash the web bundle (blank Vercel screen). Soft-fall to mock
-      // and surface a clear console error for operators.
+      // Live-only: never soft-fall to mock seed. Apps must show empty/error until keys exist.
       console.error(
-        '[@ridefood/config] EXPO_PUBLIC_MOCK_MODE=false but Supabase URL/anon key are missing or invalid on this build. Falling back to MOCK mode. Set EXPO_PUBLIC_SUPABASE_URL + EXPO_PUBLIC_SUPABASE_ANON_KEY (sb_publishable_… or eyJ…) in Vercel env, or set MOCK_MODE=true.',
+        '[@ridefood/config] EXPO_PUBLIC_MOCK_MODE=false nhưng thiếu EXPO_PUBLIC_SUPABASE_URL / EXPO_PUBLIC_SUPABASE_ANON_KEY hợp lệ. Ứng dụng chạy live (không dùng mock seed).',
       );
-      return true;
     }
     return false;
   }
 
-  // flag unset — convenience mock when unconfigured
+  // flag unset — only mock when explicitly unconfigured (local engineer convenience)
   return !configured;
 }
 

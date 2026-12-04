@@ -149,7 +149,10 @@ export default function OrdersScreen() {
                   style={styles.card}
                   onPress={() =>
                     router.push({
-                      pathname: '/ride/[id]/tracking',
+                      pathname:
+                        item.status === 'searching' || item.status === 'bidding'
+                          ? '/ride/[id]/searching'
+                          : '/ride/[id]/tracking',
                       params: { id: item.id },
                     })
                   }

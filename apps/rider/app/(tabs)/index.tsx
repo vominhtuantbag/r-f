@@ -1,4 +1,4 @@
-import React, { useCallback, useMemo } from 'react';
+import React, { useCallback, useEffect, useMemo } from 'react';
 import {
   ScrollView,
   StyleSheet,
@@ -17,15 +17,23 @@ import {
 } from '../../src/features/home/components';
 import { useHomeData } from '../../src/features/home/hooks/useHomeData';
 import type { HomeMerchantCard, ServiceAction } from '../../src/features/home/types';
+import { ActiveRideBanner } from '../../src/features/ride/components/ActiveRideBanner';
+import { useActiveRideSessionOptional } from '../../src/features/ride/context/ActiveRideSessionContext';
 import { useAuth } from '../../src/providers/AppProviders';
 
 export default function HomeScreen() {
   const router = useRouter();
   const { width } = useWindowDimensions();
   const { isAuthenticated } = useAuth();
+  const activeSession = useActiveRideSessionOptional();
   const { data, setData, market } = useHomeData();
   const contentMax = Math.min(width, 560);
   const styles = useMemo(() => createStyles(contentMax), [contentMax]);
+
+  useEffect(() => {
+    if (!isAuthenticated) return;
+    void activeSession?.refreshActiveRide({ navigate: false });
+  }, [activeSession, isAuthenticated]);
 
   const openAuthIfNeeded = useCallback(() => {
     if (!isAuthenticated) {
@@ -46,6 +54,10 @@ export default function HomeScreen() {
           return;
         case 'parcel':
           if (openAuthIfNeeded()) return;
+          if (activeSession?.activeRide) {
+            activeSession.openActiveRide();
+            return;
+          }
           router.push({
             pathname: '/ride/book',
             params: { parcel: '1', marketId: market?.id ?? '' },
@@ -54,7 +66,12 @@ export default function HomeScreen() {
         case 'bike':
         case 'car':
         case 'truck':
+          // Chỉ một dịch vụ xe máy — car/truck (nếu còn) cũng vào cùng luồng Hỏa Tiễn Bike
           if (openAuthIfNeeded()) return;
+          if (activeSession?.activeRide) {
+            activeSession.openActiveRide();
+            return;
+          }
           router.push({
             pathname: '/ride/book',
             params: { marketId: market?.id ?? '' },
@@ -64,7 +81,7 @@ export default function HomeScreen() {
           return;
       }
     },
-    [market?.id, openAuthIfNeeded, router],
+    [activeSession, market?.id, openAuthIfNeeded, router],
   );
 
   const onMerchant = useCallback(
@@ -105,6 +122,13 @@ export default function HomeScreen() {
             onPromoPress={() => router.push('/(tabs)/notifications')}
             onSearchPress={() => router.push('/(tabs)/food')}
           />
+
+          {activeSession?.activeRide ? (
+            <ActiveRideBanner
+              ride={activeSession.activeRide}
+              onPress={() => activeSession.openActiveRide()}
+            />
+          ) : null}
 
           <ServiceGrid items={data.services} onPressService={onService} />
 

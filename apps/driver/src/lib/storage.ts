@@ -4,6 +4,13 @@ import type { AuthTokens } from '@ridefood/types';
 const TOKEN_KEY = 'rf.driver.tokens';
 const USER_KEY = 'rf.driver.user';
 
+/** Trạng thái Trực tuyến/Ngoại tuyến theo từng tài xế — giữ khi thoát app vào lại. */
+export function onlinePresenceKey(userId: string): string {
+  return `rf.driver.online.${userId}`;
+}
+
+export type StoredOnlinePresence = { online: boolean; updatedAt: string };
+
 async function getSecureStore() {
   if (Platform.OS === 'web') return null;
   try {
@@ -23,6 +30,16 @@ async function getAsyncStorage() {
 
 export async function saveTokens(tokens: AuthTokens | null): Promise<void> {
   const value = tokens ? JSON.stringify(tokens) : null;
+  // Web: localStorage — cùng cơ chế user JSON (tránh mất token → Nhận chuyến “không phản ứng”)
+  if (Platform.OS === 'web' && typeof localStorage !== 'undefined') {
+    try {
+      if (value) localStorage.setItem(TOKEN_KEY, value);
+      else localStorage.removeItem(TOKEN_KEY);
+      return;
+    } catch {
+      // fall through
+    }
+  }
   const secure = await getSecureStore();
   if (secure) {
     if (value) await secure.setItemAsync(TOKEN_KEY, value);
@@ -36,6 +53,14 @@ export async function saveTokens(tokens: AuthTokens | null): Promise<void> {
 }
 
 export async function loadTokens(): Promise<AuthTokens | null> {
+  if (Platform.OS === 'web' && typeof localStorage !== 'undefined') {
+    try {
+      const rawWeb = localStorage.getItem(TOKEN_KEY);
+      if (rawWeb) return JSON.parse(rawWeb) as AuthTokens;
+    } catch {
+      // fall through
+    }
+  }
   const secure = await getSecureStore();
   let raw: string | null = null;
   if (secure) {
@@ -53,6 +78,15 @@ export async function loadTokens(): Promise<AuthTokens | null> {
 }
 
 export async function saveJson<T>(key: string, value: T | null): Promise<void> {
+  if (Platform.OS === 'web' && typeof localStorage !== 'undefined') {
+    try {
+      if (value == null) localStorage.removeItem(key);
+      else localStorage.setItem(key, JSON.stringify(value));
+      return;
+    } catch {
+      // fall through
+    }
+  }
   const asyncStorage = await getAsyncStorage();
   if (!asyncStorage) return;
   if (value == null) await asyncStorage.default.removeItem(key);
@@ -60,6 +94,15 @@ export async function saveJson<T>(key: string, value: T | null): Promise<void> {
 }
 
 export async function loadJson<T>(key: string): Promise<T | null> {
+  if (Platform.OS === 'web' && typeof localStorage !== 'undefined') {
+    try {
+      const rawWeb = localStorage.getItem(key);
+      if (!rawWeb) return null;
+      return JSON.parse(rawWeb) as T;
+    } catch {
+      // fall through
+    }
+  }
   const asyncStorage = await getAsyncStorage();
   const raw = await asyncStorage?.default.getItem(key);
   if (!raw) return null;

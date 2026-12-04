@@ -15,11 +15,21 @@ export function tokensFromSession(session: Session): AuthTokens {
   };
 }
 
+function parseStaffPermissionIds(raw: unknown): string[] | null {
+  if (!Array.isArray(raw)) return null;
+  const ids = raw.filter((x): x is string => typeof x === 'string' && x.trim().length > 0);
+  return ids;
+}
+
 export function mapProfileToUser(
   row: ProfileRow,
   extras?: { phoneVerified?: boolean; avatarUrl?: string | null },
 ): User {
   const now = new Date().toISOString();
+  const rowAny = row as ProfileRow & {
+    staff_role_key?: string | null;
+    staff_permission_ids?: unknown;
+  };
   return {
     id: row.id,
     role: row.role,
@@ -32,6 +42,8 @@ export function mapProfileToUser(
     locale: row.locale || 'vi',
     marketId: row.market_id,
     walletBalanceMinor: row.wallet_balance_minor ?? 0,
+    staffRoleKey: rowAny.staff_role_key ?? null,
+    staffPermissionIds: parseStaffPermissionIds(rowAny.staff_permission_ids),
     createdAt: now,
     updatedAt: now,
   };
@@ -187,4 +199,19 @@ export async function resolveUserFromSession(
 
 export function mockUserForRole(role: Extract<UserRole, 'rider' | 'driver' | 'partner'>): User {
   return demoUsers[role];
+}
+
+export function isStaffRole(role: UserRole | null | undefined): boolean {
+  return role === 'superadmin' || role === 'admin' || role === 'support_agent';
+}
+
+export function isAdminRole(role: UserRole | null | undefined): boolean {
+  return role === 'superadmin' || role === 'admin';
+}
+
+/** Throws a Vietnamese access-denied error when the user is not staff. */
+export function assertStaffAccess(user: User | null | undefined): asserts user is User {
+  if (!user || !isStaffRole(user.role)) {
+    throw new Error('Tài khoản không có quyền Quản trị viên');
+  }
 }

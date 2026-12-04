@@ -27,7 +27,14 @@ interface MenuItem {
 
 function formatPhoneDisplay(phone: string): string {
   const digits = phone.replace(/\D/g, '');
-  const local = digits.startsWith('84') ? `0${digits.slice(2)}` : digits;
+  const local =
+    digits.startsWith('84') && digits.length >= 11
+      ? `0${digits.slice(2)}`
+      : digits.startsWith('0')
+        ? digits.slice(0, 10)
+        : digits.length === 9
+          ? `0${digits}`
+          : digits;
   if (local.length === 10) {
     return `${local.slice(0, 4)} ${local.slice(4, 7)} ${local.slice(7)}`;
   }

@@ -1,0 +1,92 @@
+.osm-shell {
+  position: relative;
+  border: 1px solid var(--admin-line);
+  border-radius: 14px;
+  overflow: hidden;
+  background: #e2e8f0;
+}
+
+.osm-canvas {
+  width: 100%;
+  height: 100%;
+  z-index: 1;
+}
+
+.osm-div-icon {
+  background: transparent;
+  border: none;
+}
+
+.osm-layer-toggle {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  z-index: 500;
+  display: flex;
+  background: #fff;
+  border-radius: 10px;
+  border: 1px solid var(--admin-line);
+  overflow: hidden;
+}
+
+.osm-layer-toggle button {
+  border: none;
+  background: transparent;
+  padding: 0.4rem 0.75rem;
+  font-weight: 700;
+  font-size: 0.78rem;
+  cursor: pointer;
+  color: var(--admin-muted);
+}
+
+.osm-layer-toggle button.active {
+  background: var(--admin-emerald);
+  color: #fff;
+}
+
+.osm-btn {
+  position: absolute;
+  z-index: 500;
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  border: 1px solid var(--admin-line);
+  background: #fff;
+  cursor: pointer;
+  font-size: 1rem;
+  display: grid;
+  place-items: center;
+}
+
+.osm-fullscreen {
+  top: 10px;
+  right: 10px;
+}
+
+.osm-recenter {
+  bottom: 52px;
+  right: 10px;
+}
+
+.osm-legend {
+  position: absolute;
+  left: 10px;
+  bottom: 10px;
+  z-index: 500;
+  display: flex;
+  gap: 0.65rem;
+  background: rgba(255, 255, 255, 0.95);
+  border: 1px solid var(--admin-line);
+  border-radius: 999px;
+  padding: 0.35rem 0.75rem;
+  font-size: 0.75rem;
+  font-weight: 700;
+}
+
+.osm-legend i {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  margin-right: 0.3rem;
+}

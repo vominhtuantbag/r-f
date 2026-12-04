@@ -5,6 +5,7 @@ import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { getEnv } from '@ridefood/config';
 import { ErrorBoundary } from '../src/components/ErrorBoundary';
+import { ActiveRideSessionProvider } from '../src/features/ride/context/ActiveRideSessionContext';
 import { AppProviders, useAuth, useTheme } from '../src/providers/AppProviders';
 
 function AuthGuard({ children }: { children: React.ReactNode }) {
@@ -33,30 +34,31 @@ function RootNavigator() {
 
   return (
     <AuthGuard>
-      <StatusBar style="dark" />
-      <Stack
-        screenOptions={{
-          headerStyle: { backgroundColor: theme.colors.surface },
-          headerTintColor: theme.colors.text,
-          headerTitleStyle: { fontWeight: '700' },
-          contentStyle: { backgroundColor: theme.colors.background },
-        }}
-      >
-        <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
-        <Stack.Screen name="ride/book" options={{ title: 'Book ride' }} />
-        <Stack.Screen name="ride/[id]/tracking" options={{ title: 'Live tracking' }} />
-        <Stack.Screen name="food/restaurant/[id]" options={{ title: 'Restaurant' }} />
-        <Stack.Screen name="food/checkout" options={{ title: 'Checkout' }} />
-        <Stack.Screen name="support/chat" options={{ title: 'Support' }} />
-        <Stack.Screen
-          name="auth/login"
-          options={{ headerShown: false, presentation: 'modal' }}
-        />
-        <Stack.Screen
-          name="auth/callback"
-          options={{ headerShown: false, presentation: 'modal' }}
-        />
-      </Stack>
+      <ActiveRideSessionProvider>
+        <StatusBar style="dark" />
+        <Stack
+          screenOptions={{
+            headerStyle: { backgroundColor: theme.colors.surface },
+            headerTintColor: theme.colors.text,
+            headerTitleStyle: { fontWeight: '700' },
+            contentStyle: { backgroundColor: theme.colors.background },
+          }}
+        >
+          <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
+          <Stack.Screen name="ride" options={{ headerShown: false }} />
+          <Stack.Screen name="food/restaurant/[id]" options={{ title: 'Restaurant' }} />
+          <Stack.Screen name="food/checkout" options={{ title: 'Checkout' }} />
+          <Stack.Screen name="support/chat" options={{ title: 'Support' }} />
+          <Stack.Screen
+            name="auth/login"
+            options={{ headerShown: false, presentation: 'modal' }}
+          />
+          <Stack.Screen
+            name="auth/callback"
+            options={{ headerShown: false, presentation: 'modal' }}
+          />
+        </Stack>
+      </ActiveRideSessionProvider>
     </AuthGuard>
   );
 }

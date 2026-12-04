@@ -19,6 +19,7 @@ import { createTheme, getEnv, type AppTheme } from '@ridefood/config';
 import {
   demoUsers,
   diagnoseSupabaseConnection,
+  ensureSupabaseSession,
   fetchProfile,
   formatSupabaseDiagnostic,
   getCurrentAuthSession,
@@ -109,10 +110,12 @@ export function AppProviders({ children }: { children: React.ReactNode }) {
           await saveTokens(next);
         },
         refreshTokens: async (refreshToken) => {
-          const res = await createApiClient({ baseUrl: env.apiBaseUrl }).post<{
-            data: AuthTokens;
-          }>('/auth/refresh', { refreshToken }, false);
-          return res.data;
+          const { refreshSupabaseSession } = await import('@ridefood/supabase');
+          const tokens = await refreshSupabaseSession(refreshToken);
+          if (!tokens) {
+            throw new Error('Phiên đăng nhập đã hết hạn');
+          }
+          return tokens;
         },
       }),
     [env.apiBaseUrl, env.defaultLocale],
@@ -144,11 +147,12 @@ export function AppProviders({ children }: { children: React.ReactNode }) {
       tokenRef.current = nextTokens;
       setUser(nextUser);
       setTokensState(nextTokens);
+      if (!env.isMockMode) await ensureSupabaseSession(nextTokens);
       await Promise.all([saveTokens(nextTokens), saveJson(USER_KEY, nextUser)]);
       setLocale(nextUser.locale || env.defaultLocale);
       client.setLocale(nextUser.locale || env.defaultLocale);
     },
-    [client, env.defaultLocale],
+    [client, env.defaultLocale, env.isMockMode],
   );
 
   const clearSession = useCallback(async () => {
@@ -214,6 +218,7 @@ export function AppProviders({ children }: { children: React.ReactNode }) {
               setUser(storedUser);
               setLocale(storedUser.locale || env.defaultLocale);
               client.setLocale(storedUser.locale || env.defaultLocale);
+              await ensureSupabaseSession(storedTokens);
             }
           }
         } catch {

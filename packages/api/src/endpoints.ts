@@ -26,6 +26,11 @@ import type {
   RegisterRequest,
   RestaurantDetailResponse,
   RestaurantsResponse,
+  AssignedDriverResponse,
+  RideChatMessageResponse,
+  RideChatMessagesResponse,
+  RateRideRequest,
+  RideChatSendRequest,
   RideResponse,
   RidesResponse,
   SubscribeRequest,
@@ -78,10 +83,23 @@ export function createEndpoints(client: ApiClient) {
       list: (query?: { status?: string; page?: number }) =>
         client.get<RidesResponse>('/rides', query),
       get: (id: string) => client.get<RideResponse>(`/rides/${id}`),
+      assignedDriver: (id: string) =>
+        client.get<AssignedDriverResponse>(`/rides/${id}/driver`),
+      listMessages: (id: string) =>
+        client.get<RideChatMessagesResponse>(`/rides/${id}/messages`),
+      sendMessage: (id: string, body: RideChatSendRequest) =>
+        client.post<RideChatMessageResponse>(`/rides/${id}/messages`, body),
       cancel: (id: string, reason?: string) =>
         client.post<RideResponse>(`/rides/${id}/cancel`, { reason }),
       transition: (id: string, body: TripTransitionRequest) =>
         client.post<RideResponse>(`/rides/${id}/transition`, body),
+      confirmCash: (id: string) =>
+        client.post<RideResponse>(`/rides/${id}/transition`, {
+          action: 'confirm_cash',
+          meta: { source: 'driver.cash' },
+        }),
+      rate: (id: string, body: RateRideRequest) =>
+        client.post<RideResponse>(`/rides/${id}/rate`, body),
       publicTrack: (token: string) =>
         client.get<RideResponse>(`/track/rides/${token}`, undefined, false),
     },
@@ -173,6 +191,14 @@ export function createEndpoints(client: ApiClient) {
     },
 
     driver: {
+      getPresence: () =>
+        client.get<
+          ApiSuccess<{
+            online: boolean;
+            canGoOnline: boolean;
+            verificationStatus: string;
+          }>
+        >('/driver/presence'),
       setOnline: (online: boolean, point?: { lat: number; lng: number }) =>
         client.post<ApiSuccess<{ online: boolean }>>('/driver/presence', { online, ...point }),
       documents: () => client.get<DocumentsResponse>('/driver/documents'),
@@ -183,6 +209,24 @@ export function createEndpoints(client: ApiClient) {
           body: form as unknown,
           headers: { 'Content-Type': 'multipart/form-data' },
         }),
+      uploadDocumentJson: (body: import('@ridefood/types').UploadDriverDocumentBody) =>
+        client.post<DocumentsResponse>('/driver/documents', body),
+      onboarding: () =>
+        client.get<import('@ridefood/types').DriverOnboardingResponse>('/driver/onboarding'),
+      onboardingConfig: () =>
+        client.get<import('@ridefood/types').DriverOnboardingConfigResponse>(
+          '/driver/onboarding/config',
+        ),
+      submitVehicle: (body: import('@ridefood/types').SubmitDriverVehicleBody) =>
+        client.post<import('@ridefood/types').DriverOnboardingResponse>(
+          '/driver/onboarding/vehicle',
+          body,
+        ),
+      markDocumentsSubmitted: () =>
+        client.post<import('@ridefood/types').DriverOnboardingResponse>(
+          '/driver/onboarding/documents',
+          {},
+        ),
     },
 
     partner: {

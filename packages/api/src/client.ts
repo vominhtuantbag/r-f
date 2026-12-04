@@ -1,22 +1,15 @@
 import { getEnv } from '@ridefood/config';
+import {
+  ensureSupabaseSession,
+  isJwtAuthFailure,
+  refreshSupabaseSession,
+} from '@ridefood/supabase';
 import type { ApiErrorBody, AuthTokens } from '@ridefood/types';
+import { ApiClientError } from './errors';
+import { handleLiveSupabaseRequest } from './liveSupabase';
 import { handleMockRequest } from './mock';
 
-export class ApiClientError extends Error {
-  readonly status: number;
-  readonly code?: string;
-  readonly errors?: Record<string, string[]>;
-  readonly body: ApiErrorBody;
-
-  constructor(body: ApiErrorBody, status = 500) {
-    super(body.message || 'Request failed');
-    this.name = 'ApiClientError';
-    this.status = status;
-    this.code = body.code;
-    this.errors = body.errors;
-    this.body = body;
-  }
-}
+export { ApiClientError } from './errors';
 
 export type TokenGetter = () => AuthTokens | null | Promise<AuthTokens | null>;
 export type TokenSetter = (tokens: AuthTokens | null) => void | Promise<void>;
@@ -87,6 +80,15 @@ function normalizeError(payload: unknown, status: number): ApiClientError {
   return new ApiClientError({ message: `HTTP ${status}`, status }, status);
 }
 
+function isRetriableAuthError(error: unknown): boolean {
+  if (error instanceof ApiClientError) {
+    if (error.status === 401) return true;
+    if (String(error.code ?? '').toUpperCase() === 'PGRST301') return true;
+    return isJwtAuthFailure(error);
+  }
+  return isJwtAuthFailure(error);
+}
+
 export class ApiClient {
   private readonly baseUrl: string;
   private readonly getTokens: TokenGetter;
@@ -128,6 +130,53 @@ export class ApiClient {
       });
     }
 
+    const useAuth = options.auth !== false;
+
+    // Live handlers dùng getSupabase().auth — hydrate JWT trước RPC/REST.
+    if (useAuth) {
+      try {
+        const ok = await ensureSupabaseSession(await this.getTokens());
+        if (!ok) {
+          // Thử refresh một lần trước khi gọi live (tránh 401 giả khi access hết hạn)
+          const rotated = await this.tryRefresh();
+          if (rotated) {
+            await ensureSupabaseSession(rotated);
+          }
+        }
+      } catch (e) {
+        console.warn('[@ridefood/api] ensureSupabaseSession before live', e);
+      }
+    }
+
+    const runLive = () =>
+      handleLiveSupabaseRequest<T>({
+        method,
+        path: options.path,
+        query: options.query,
+        body: options.body,
+      });
+
+    // Prefer typed Supabase table reads for catalog endpoints (PostgREST has no /food/* routes).
+    try {
+      const live = await runLive();
+      if (live !== null) {
+        return live;
+      }
+    } catch (e) {
+      // Live path trước đây không retry — JWT hết hạn → Giấy tờ báo fatal ngay.
+      if (useAuth && isRetriableAuthError(e)) {
+        const rotated = await this.tryRefresh();
+        if (rotated) {
+          await ensureSupabaseSession(rotated);
+          const retried = await runLive();
+          if (retried !== null) {
+            return retried;
+          }
+        }
+      }
+      throw e;
+    }
+
     const url = `${this.baseUrl}${options.path}${buildQuery(options.query)}`;
     const headers: Record<string, string> = {
       ...this.defaultHeaders,
@@ -135,12 +184,26 @@ export class ApiClient {
       ...options.headers,
     };
 
-    const useAuth = options.auth !== false;
+    // Supabase PostgREST / Kong require `apikey` on every request.
+    const hitsSupabaseRest =
+      Boolean(env.supabaseAnonKey) &&
+      (this.baseUrl.includes('supabase.co') ||
+        this.baseUrl.includes('/rest/v1') ||
+        this.baseUrl.startsWith(env.supabaseUrl));
+    if (hitsSupabaseRest) {
+      headers.apikey = env.supabaseAnonKey;
+    }
+
+    let hasUserToken = false;
     if (useAuth) {
       const tokens = await this.getTokens();
       if (tokens?.accessToken) {
         headers.Authorization = `${tokens.tokenType} ${tokens.accessToken}`;
+        hasUserToken = true;
       }
+    }
+    if (hitsSupabaseRest && !hasUserToken) {
+      headers.Authorization = `Bearer ${env.supabaseAnonKey}`;
     }
 
     const init: RequestInit = {
@@ -152,7 +215,7 @@ export class ApiClient {
 
     let res = await fetch(url, init);
 
-    if (res.status === 401 && useAuth && this.refreshTokens) {
+    if (res.status === 401 && useAuth) {
       const rotated = await this.tryRefresh();
       if (rotated) {
         headers.Authorization = `${rotated.tokenType} ${rotated.accessToken}`;
@@ -189,25 +252,40 @@ export class ApiClient {
     return this.request<T>({ method: 'DELETE', path, auth });
   }
 
+  /**
+   * Single-flight refresh: ưu tiên supabase.auth.refreshSession (live),
+   * sau đó mới gọi refreshTokens handler (nếu có).
+   * Không xóa token khi thất bại — UI «Đăng xuất để đăng nhập lại» xử lý.
+   */
   private async tryRefresh(): Promise<AuthTokens | null> {
-    if (!this.refreshTokens) return null;
-    const current = await this.getTokens();
-    if (!current?.refreshToken) return null;
-
-    if (!this.refreshPromise) {
-      this.refreshPromise = this.refreshTokens(current.refreshToken)
-        .then(async (tokens) => {
-          await this.setTokens(tokens);
-          return tokens;
-        })
-        .catch(async (err) => {
-          await this.setTokens(null);
-          throw err;
-        })
-        .finally(() => {
-          this.refreshPromise = null;
-        });
+    if (this.refreshPromise) {
+      try {
+        return await this.refreshPromise;
+      } catch {
+        return null;
+      }
     }
+
+    this.refreshPromise = (async () => {
+      const current = await this.getTokens();
+
+      const fromSb = await refreshSupabaseSession(current?.refreshToken);
+      if (fromSb) {
+        await this.setTokens(fromSb);
+        return fromSb;
+      }
+
+      if (this.refreshTokens && current?.refreshToken) {
+        const tokens = await this.refreshTokens(current.refreshToken);
+        await this.setTokens(tokens);
+        await ensureSupabaseSession(tokens);
+        return tokens;
+      }
+
+      throw new Error('Phiên đăng nhập đã hết hạn');
+    })().finally(() => {
+      this.refreshPromise = null;
+    });
 
     try {
       return await this.refreshPromise;

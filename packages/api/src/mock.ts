@@ -9,11 +9,13 @@ import type {
   AuthSession,
   AuthTokens,
   CreateRideRequest,
+  DriverDocument,
   FareEstimateResponse,
   FoodOrder,
   LoginRequest,
   PlaceFoodOrderRequest,
   Ride,
+  RideChatMessage,
   SupportTicketMessage,
 } from '@ridefood/types';
 import {
@@ -24,13 +26,17 @@ import {
   demoUsers,
   findUserByPhone,
   findUserByRole,
+  getMockDriverOnboarding,
   getMockStore,
+  hydrateMockRideBridge,
   newId,
+  persistMockRideBridge,
   randomOtp,
+  setMockDriverOnboarding,
   transitionRideStatus,
   updateOrderStatus,
 } from '@ridefood/supabase';
-import { ApiClientError } from './client';
+import { ApiClientError } from './errors';
 
 function ok<T>(data: T, meta?: Record<string, unknown>) {
   return { data, meta };
@@ -75,6 +81,8 @@ export async function handleMockRequest<T>(options: {
   body?: unknown;
   query?: Record<string, string | number | boolean | null | undefined>;
 }): Promise<T> {
+  // Đồng bộ rides từ Rider/Driver app khác (cookie/localStorage bridge)
+  hydrateMockRideBridge();
   const store = getMockStore();
   const method = options.method.toUpperCase();
   let path = options.path;
@@ -147,8 +155,25 @@ export async function handleMockRequest<T>(options: {
     if (segments[1] === 'estimate' && method === 'POST') {
       const vehicle = store.vehicles.find((v) => v.id === body.vehicleTypeId) ?? store.vehicles[0]!;
       const market = store.markets.find((m) => m.id === body.marketId) ?? store.markets[0]!;
-      const distanceKm = 4.2;
-      const durationMinutes = 14;
+      const stops = Array.isArray(body.stops) ? body.stops : [];
+      const a = stops.find((s: { type?: string }) => s.type === 'pickup')?.point;
+      const b = stops.find((s: { type?: string }) => s.type === 'dropoff')?.point;
+      let distanceKm = 4.2;
+      if (a && b && typeof a.lat === 'number' && typeof b.lat === 'number') {
+        const R = 6371;
+        const toRad = (d: number) => (d * Math.PI) / 180;
+        const dLat = toRad(b.lat - a.lat);
+        const dLng = toRad(b.lng - a.lng);
+        const h =
+          Math.sin(dLat / 2) ** 2 +
+          Math.cos(toRad(a.lat)) * Math.cos(toRad(b.lat)) * Math.sin(dLng / 2) ** 2;
+        distanceKm = Math.max(0.8, 2 * R * Math.asin(Math.sqrt(h)));
+      }
+      // ~22 km/h xe máy — khớp liveSupabase / Driver mapRideToIncoming
+      const durationMinutes = Math.max(
+        5,
+        Math.round((distanceKm / 22) * 60),
+      );
       const estimatedFareMinor = calculateFixedFare({
         baseFareMinor: vehicle.baseFareMinor,
         perKmMinor: vehicle.perKmMinor,
@@ -191,6 +216,25 @@ export async function handleMockRequest<T>(options: {
       const req = body as unknown as CreateRideRequest;
       const market = store.markets.find((m) => m.id === req.marketId) ?? store.markets[0]!;
       const vehicle = store.vehicles.find((v) => v.id === req.vehicleTypeId) ?? store.vehicles[0]!;
+      const pickupPt = req.stops.find((s) => s.type === 'pickup')?.point;
+      const dropoffPt = req.stops.find((s) => s.type === 'dropoff')?.point;
+      let distanceKm = 4.2;
+      if (pickupPt && dropoffPt) {
+        const R = 6371;
+        const toRad = (d: number) => (d * Math.PI) / 180;
+        const dLat = toRad(dropoffPt.lat - pickupPt.lat);
+        const dLng = toRad(dropoffPt.lng - pickupPt.lng);
+        const h =
+          Math.sin(dLat / 2) ** 2 +
+          Math.cos(toRad(pickupPt.lat)) *
+            Math.cos(toRad(dropoffPt.lat)) *
+            Math.sin(dLng / 2) ** 2;
+        distanceKm = Math.max(0.8, 2 * R * Math.asin(Math.sqrt(h)));
+      }
+      const durationMinutes = Math.max(
+        5,
+        Math.round((distanceKm / 22) * 60),
+      );
       const estimated =
         req.offeredFareMinor ??
         calculateFixedFare({
@@ -198,13 +242,13 @@ export async function handleMockRequest<T>(options: {
           perKmMinor: vehicle.perKmMinor,
           perMinuteMinor: vehicle.perMinuteMinor,
           minFareMinor: vehicle.minFareMinor,
-          distanceKm: 4.2,
-          durationMinutes: 14,
+          distanceKm,
+          durationMinutes,
         });
       const pricingMode = req.pricingMode ?? market.pricingMode;
       const ride: Ride = {
         id: newId('ride'),
-        code: `RF-HCM-${Math.floor(10_000 + Math.random() * 89_999)}`,
+        code: `GRIDE${Math.floor(100000 + Math.random() * 899999)}`,
         riderId: IDS.rider,
         driverId: null,
         marketId: market.id,
@@ -215,12 +259,14 @@ export async function handleMockRequest<T>(options: {
         isIntercity: Boolean(req.isIntercity),
         scheduledAt: req.scheduledAt ?? null,
         stops: req.stops,
-        distanceMeters: 4200,
-        durationSeconds: 840,
+        distanceMeters: Math.round(distanceKm * 1000),
+        durationSeconds: durationMinutes * 60,
         estimatedFareMinor: estimated,
         finalFareMinor: null,
         currency: market.currency,
         paymentMethod: req.paymentMethod,
+        paymentStatus: 'unpaid',
+        cashConfirmedAt: null,
         promoCodeId: null,
         subscriptionDiscountMinor: 0,
         otpCode: market.otpTripStartEnabled ? randomOtp() : null,
@@ -237,6 +283,7 @@ export async function handleMockRequest<T>(options: {
         updatedAt: new Date().toISOString(),
       };
       store.rides.unshift(ride);
+      persistMockRideBridge();
 
       // Seed a couple of bids when bidding
       if (pricingMode === 'bidding') {
@@ -288,10 +335,8 @@ export async function handleMockRequest<T>(options: {
           },
         );
       } else {
-        // Auto-assign for fixed mode demo
-        ride.status = 'accepted';
-        ride.driverId = IDS.driver;
-        ride.acceptedAt = new Date().toISOString();
+        // Stay in searching so rider can see "Đang tìm tài xế" (Screen 4.3).
+        ride.status = 'searching';
       }
 
       return ok(ride) as T;
@@ -346,6 +391,7 @@ export async function handleMockRequest<T>(options: {
           ride.acceptedAt = new Date().toISOString();
           ride.otpCode = ride.otpCode ?? randomOtp();
           ride.updatedAt = new Date().toISOString();
+          persistMockRideBridge();
           return ok(ride) as T;
         }
       }
@@ -366,10 +412,17 @@ export async function handleMockRequest<T>(options: {
       try {
         const updated = transitionRideStatus(
           store.rides[idx]!,
-          body.action as 'accept' | 'arrive' | 'start' | 'complete' | 'cancel',
+          body.action as
+            | 'accept'
+            | 'arrive'
+            | 'start'
+            | 'complete'
+            | 'confirm_cash'
+            | 'cancel',
           body.otp as string | undefined,
         );
         store.rides[idx] = updated;
+        persistMockRideBridge();
         if (updated.status === 'completed') {
           store.gamification.xp += 80;
           store.walletTx.unshift({
@@ -396,8 +449,105 @@ export async function handleMockRequest<T>(options: {
     if (rideId && segments[2] === 'cancel' && method === 'POST') {
       const idx = store.rides.findIndex((r) => r.id === rideId);
       if (idx < 0) throw new ApiClientError({ message: 'Ride not found', status: 404 }, 404);
-      store.rides[idx] = transitionRideStatus(store.rides[idx]!, 'cancel');
-      return ok(store.rides[idx]) as T;
+      try {
+        store.rides[idx] = transitionRideStatus(store.rides[idx]!, 'cancel', null, {
+          reason: typeof body?.reason === 'string' ? body.reason : undefined,
+          cancelledBy: 'rider',
+        });
+        persistMockRideBridge();
+        return ok(store.rides[idx]) as T;
+      } catch (e) {
+        throw new ApiClientError(
+          { message: e instanceof Error ? e.message : 'Không hủy được chuyến', status: 400 },
+          400,
+        );
+      }
+    }
+
+    if (rideId && segments[2] === 'driver' && method === 'GET') {
+      const ride = store.rides.find((r) => r.id === rideId);
+      if (!ride) throw new ApiClientError({ message: 'Ride not found', status: 404 }, 404);
+      if (!ride.driverId) {
+        throw new ApiClientError({ message: 'Chưa có tài xế nhận chuyến', status: 404 }, 404);
+      }
+      return ok({
+        id: ride.driverId,
+        firstName: 'Nguyễn',
+        lastName: 'Văn Hùng',
+        fullName: 'Nguyễn Văn Hùng',
+        phone: '0901234567',
+        avatarUrl: null,
+        ratingAvg: 4.9,
+        vehicleLabel: 'Honda Wave Alpha • Màu Đỏ Đen',
+        vehicleMakeModel: 'Honda Wave Alpha',
+        vehicleColor: 'Đỏ Đen',
+        vehiclePlate: '67B1-839.24',
+        point: ride.stops.find((s) => s.type === 'pickup')?.point ?? null,
+        heading: 45,
+      }) as T;
+    }
+
+    if (rideId && segments[2] === 'messages' && method === 'GET') {
+      const ride = store.rides.find((r) => r.id === rideId);
+      if (!ride) throw new ApiClientError({ message: 'Không tìm thấy chuyến', status: 404 }, 404);
+      let list = store.rideMessages
+        .filter((m) => m.rideId === rideId)
+        .slice()
+        .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+      if (list.length === 0 && ride.driverId) {
+        const hello: RideChatMessage = {
+          id: newId('rmsg'),
+          rideId,
+          senderId: ride.driverId,
+          senderRole: 'driver',
+          body: 'Xin chào, tôi là Nguyễn Văn Hùng. Đang đến đón bạn.',
+          createdAt: new Date().toISOString(),
+        };
+        store.rideMessages.push(hello);
+        list = [hello];
+      }
+      return ok(list) as T;
+    }
+
+    if (rideId && segments[2] === 'messages' && method === 'POST') {
+      const ride = store.rides.find((r) => r.id === rideId);
+      if (!ride) throw new ApiClientError({ message: 'Không tìm thấy chuyến', status: 404 }, 404);
+      const bodyText = String(body.body ?? '').trim();
+      if (!bodyText) {
+        throw new ApiClientError({ message: 'Tin nhắn trống', status: 400 }, 400);
+      }
+      const uid = store.currentUserId || IDS.rider;
+      const senderRole: RideChatMessage['senderRole'] =
+        ride.driverId && uid === ride.driverId ? 'driver' : 'rider';
+      const message: RideChatMessage = {
+        id: newId('rmsg'),
+        rideId,
+        senderId: uid,
+        senderRole,
+        body: bodyText.slice(0, 2000),
+        createdAt: new Date().toISOString(),
+      };
+      store.rideMessages.push(message);
+
+      // Mock: tài xế trả lời tự động (mô phỏng thiết bị kia)
+      if (senderRole === 'rider' && ride.driverId) {
+        const replies = [
+          'Vâng, tôi đang đến.',
+          'Ok bạn ơi, tôi thấy rồi.',
+          'Tôi đợi bạn tại điểm đón nhé.',
+          'Cảm ơn bạn!',
+        ];
+        const reply: RideChatMessage = {
+          id: newId('rmsg'),
+          rideId,
+          senderId: ride.driverId,
+          senderRole: 'driver',
+          body: replies[Math.floor(Math.random() * replies.length)]!,
+          createdAt: new Date(Date.now() + 400).toISOString(),
+        };
+        store.rideMessages.push(reply);
+      }
+      return ok(message) as T;
     }
 
     if (rideId && method === 'GET') {
@@ -600,12 +750,161 @@ export async function handleMockRequest<T>(options: {
 
   if (segments[0] === 'driver') {
     if (segments[1] === 'gamification') return ok(store.gamification) as T;
+    if (segments[1] === 'presence' && method === 'GET') {
+      const uid = store.currentUserId;
+      const onboarding = getMockDriverOnboarding(uid);
+      const online = onboarding.canGoOnline ? Boolean(store.driverOnline) : false;
+      return ok({
+        online,
+        canGoOnline: onboarding.canGoOnline,
+        verificationStatus: onboarding.verificationStatus,
+      }) as T;
+    }
     if (segments[1] === 'presence' && method === 'POST') {
-      store.driverOnline = Boolean(body.online);
+      const online = Boolean(body.online);
+      if (online) {
+        const uid = store.currentUserId;
+        const onboarding = getMockDriverOnboarding(uid);
+        if (!onboarding.canGoOnline) {
+          throw new ApiClientError(
+            {
+              message:
+                'Hồ sơ của bạn đang chờ quản trị viên duyệt. Bạn chưa thể bật trạng thái Trực tuyến.',
+              status: 403,
+              code: 'DRIVER_NOT_APPROVED',
+            },
+            403,
+          );
+        }
+      }
+      store.driverOnline = online;
       return ok({ online: store.driverOnline }) as T;
     }
     if (segments[1] === 'merged-batches') return ok(store.batches) as T;
-    if (segments[1] === 'documents') return ok([]) as T;
+    if (segments[1] === 'documents' && method === 'GET') {
+      const uid = store.currentUserId;
+      return ok(store.driverDocuments.filter((d) => d.driverId === uid)) as T;
+    }
+    if (segments[1] === 'documents' && method === 'POST') {
+      const uid = store.currentUserId;
+      const docType = String(body.type ?? body.doc_type ?? '') as DriverDocument['type'];
+      const fileUrl = String(body.fileUrl ?? body.file_path ?? '');
+      const idx = store.driverDocuments.findIndex(
+        (d) => d.driverId === uid && d.type === docType,
+      );
+      const next: DriverDocument = {
+        id: idx >= 0 ? store.driverDocuments[idx]!.id : `doc-${uid}-${docType}`,
+        driverId: uid,
+        type: docType,
+        fileUrl,
+        status: 'pending',
+        rejectionReason: null,
+        expiresAt: null,
+        reviewedAt: null,
+      };
+      if (idx >= 0) store.driverDocuments[idx] = next;
+      else store.driverDocuments.push(next);
+      const required = ['license', 'id_card', 'vehicle_registration', 'profile_photo'] as const;
+      const have = new Set(
+        store.driverDocuments.filter((d) => d.driverId === uid).map((d) => d.type),
+      );
+      setMockDriverOnboarding(uid, {
+        documentsComplete: required.every((t) => have.has(t)),
+      });
+      return ok(store.driverDocuments.filter((d) => d.driverId === uid)) as T;
+    }
+    if (segments[1] === 'onboarding' && !segments[2] && method === 'GET') {
+      return ok(getMockDriverOnboarding(store.currentUserId)) as T;
+    }
+    if (segments[1] === 'onboarding' && segments[2] === 'config' && method === 'GET') {
+      return ok({
+        documents: [
+          {
+            id: 'doc-gplx',
+            key: 'license',
+            name: 'Giấy phép lái xe',
+            description: 'Mặt trước, chụp rõ nét',
+            requiresExpiry: true,
+            sortOrder: 1,
+          },
+          {
+            id: 'doc-cccd',
+            key: 'id_card',
+            name: 'CCCD / CMND',
+            description: 'Chụp rõ nét hai mặt trên một ảnh hoặc tải lên từng mặt',
+            requiresExpiry: false,
+            sortOrder: 2,
+          },
+          {
+            id: 'doc-cavet',
+            key: 'vehicle_registration',
+            name: 'Giấy đăng ký xe (Cà vẹt)',
+            description: 'Giấy chứng nhận đăng ký phương tiện',
+            requiresExpiry: false,
+            sortOrder: 3,
+          },
+          {
+            id: 'doc-portrait',
+            key: 'profile_photo',
+            name: 'Ảnh chân dung',
+            description: 'Ảnh chụp rõ khuôn mặt của bạn',
+            requiresExpiry: false,
+            sortOrder: 4,
+          },
+        ],
+        vehicleFields: [
+          { id: 'vreq-service', key: 'service_kind', name: 'Loại dịch vụ', dataType: 'text', sortOrder: 1 },
+          { id: 'vreq-make-model', key: 'make_model', name: 'Hãng & dòng xe', dataType: 'text', sortOrder: 2 },
+          { id: 'vreq-plate', key: 'plate', name: 'Biển số xe', dataType: 'text', sortOrder: 3 },
+          { id: 'vreq-color', key: 'color', name: 'Màu sắc xe', dataType: 'text', sortOrder: 4 },
+          { id: 'vreq-photo', key: 'photo', name: 'Hình ảnh phương tiện', dataType: 'file', sortOrder: 5 },
+        ],
+      }) as T;
+    }
+    if (segments[1] === 'onboarding' && segments[2] === 'documents' && method === 'POST') {
+      const uid = store.currentUserId;
+      const cur = getMockDriverOnboarding(uid);
+      if (!cur.documentsComplete) {
+        throw new ApiClientError(
+          { message: 'Vui lòng tải lên đầy đủ 4 giấy tờ bắt buộc.', status: 400 },
+          400,
+        );
+      }
+      return ok(
+        setMockDriverOnboarding(uid, {
+          documentsSubmittedAt: new Date().toISOString(),
+          verificationStatus: cur.vehicleComplete ? 'pending' : 'unsubmitted',
+        }),
+      ) as T;
+    }
+    if (segments[1] === 'onboarding' && segments[2] === 'vehicle' && method === 'POST') {
+      const uid = store.currentUserId;
+      const answers =
+        body.answers && typeof body.answers === 'object'
+          ? (body.answers as Record<string, string>)
+          : {};
+      const serviceKind = String(answers.service_kind ?? body.serviceKind ?? '').trim();
+      const makeModel = String(answers.make_model ?? body.makeModel ?? '').trim();
+      const plate = String(answers.plate ?? body.plate ?? '')
+        .trim()
+        .toUpperCase();
+      const color = String(answers.color ?? body.color ?? '').trim();
+      const photoUrl = String(answers.photo ?? body.photoUrl ?? '').trim();
+      if (!serviceKind || !makeModel || !plate || !color || !photoUrl) {
+        throw new ApiClientError(
+          { message: 'Vui lòng điền đầy đủ thông tin phương tiện.', status: 400 },
+          400,
+        );
+      }
+      return ok(
+        setMockDriverOnboarding(uid, {
+          vehicleComplete: true,
+          vehicleSubmittedAt: new Date().toISOString(),
+          verificationStatus: 'pending',
+          vehicle: { serviceKind, makeModel, plate, color, photoUrl },
+        }),
+      ) as T;
+    }
   }
 
   // PARTNER
@@ -741,6 +1040,27 @@ export async function handleMockRequest<T>(options: {
   }
 
   if (segments[0] === 'realtime' && segments[1] === 'poll') {
+    const channel = String(
+      query.get('channel') ?? options.query?.channel ?? '',
+    );
+    const rideMatch = /^private-ride\.(.+)$/.exec(channel);
+    if (rideMatch?.[1]) {
+      const ride = store.rides.find((r) => r.id === rideMatch[1]);
+      if (ride) {
+        return ok([
+          {
+            event: 'ride.status_changed',
+            channel,
+            data: {
+              rideId: ride.id,
+              status: ride.status,
+              ride,
+            },
+            occurredAt: new Date().toISOString(),
+          },
+        ]) as T;
+      }
+    }
     return ok([]) as T;
   }
 

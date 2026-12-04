@@ -6,11 +6,54 @@ import { buildAuthSessionFromSupabase } from './session';
 
 export type AppAuthRole = Extract<UserRole, 'rider' | 'driver' | 'partner'>;
 
-export function normalizeAuthPhone(raw: string): string {
+/**
+ * Canonical app phone: 10 chữ số Việt Nam, ví dụ `0987123456`.
+ * Chấp nhận nhập `0987…`, `987…`, `84987…`, `+84987…`.
+ */
+export function normalizeVnPhone(raw: string): string {
   const digits = raw.replace(/\D/g, '');
-  if (digits.startsWith('84') && digits.length >= 11) return `+${digits}`;
-  if (digits.startsWith('0') && digits.length >= 9) return `+84${digits.slice(1)}`;
-  if (digits.length >= 9) return `+84${digits}`;
+  if (!digits) return '';
+  if (digits.startsWith('84') && digits.length >= 11) {
+    return `0${digits.slice(2)}`;
+  }
+  if (digits.startsWith('0') && digits.length >= 10) {
+    return digits.slice(0, 10);
+  }
+  if (digits.length === 9) {
+    return `0${digits}`;
+  }
+  if (digits.length >= 10) {
+    return digits.startsWith('0') ? digits.slice(0, 10) : `0${digits.slice(-9)}`;
+  }
+  return digits;
+}
+
+/** @deprecated Dùng normalizeVnPhone — giữ alias để tương thích. */
+export function normalizeAuthPhone(raw: string): string {
+  return normalizeVnPhone(raw);
+}
+
+export function isValidVnPhone(raw: string): boolean {
+  return /^0\d{9}$/.test(normalizeVnPhone(raw));
+}
+
+/**
+ * Chỉ dùng khi gọi Supabase Auth API (GoTrue yêu cầu E.164).
+ * Không hiển thị / không lưu vào profiles.
+ */
+export function toSupabaseAuthPhone(raw: string): string {
+  const local = normalizeVnPhone(raw);
+  if (/^0\d{9}$/.test(local)) return `+84${local.slice(1)}`;
+  return local;
+}
+
+/** Hiển thị: `0987 123 456`. */
+export function formatVnPhoneDisplay(raw: string | null | undefined): string {
+  if (!raw?.trim()) return '—';
+  const local = normalizeVnPhone(raw);
+  if (local.length === 10) {
+    return `${local.slice(0, 4)} ${local.slice(4, 7)} ${local.slice(7)}`;
+  }
   return raw.trim();
 }
 
@@ -51,7 +94,7 @@ export interface SignInWithPhonePasswordOptions {
 export async function signInWithPhonePassword(
   options: SignInWithPhonePasswordOptions,
 ): Promise<AuthSession> {
-  const phone = normalizeAuthPhone(options.phone);
+  const phone = normalizeVnPhone(options.phone);
   const role = options.role ?? 'rider';
 
   if (isSupabaseMockMode()) {
@@ -65,7 +108,7 @@ export async function signInWithPhonePassword(
 
   const supabase = getSupabase();
   const { data, error } = await supabase.auth.signInWithPassword({
-    phone,
+    phone: toSupabaseAuthPhone(phone),
     password: options.password,
   });
   if (error) throw mapAuthError(error);
@@ -104,7 +147,8 @@ export type SignUpRiderResult =
 export async function signUpRider(
   options: SignUpRiderOptions,
 ): Promise<SignUpRiderResult> {
-  const phone = normalizeAuthPhone(options.phone);
+  const phone = normalizeVnPhone(options.phone);
+  const authPhone = toSupabaseAuthPhone(phone);
   const firstName = options.firstName.trim();
   const lastName = options.lastName.trim();
   const fullName =
@@ -143,7 +187,7 @@ export async function signUpRider(
 
   const supabase = getSupabase();
   const { data, error } = await supabase.auth.signUp({
-    phone,
+    phone: authPhone,
     password: options.password,
     options: {
       data: {
@@ -165,7 +209,6 @@ export async function signUpRider(
   const session = data.session;
 
   if (!session) {
-    // User row may already exist in auth.users; confirmation / SMS pending.
     return {
       status: 'confirmation_required',
       userId: authUser?.id ?? null,
@@ -176,7 +219,6 @@ export async function signUpRider(
     };
   }
 
-  // Trigger should have created profiles; ensure + fetch for session persistence.
   try {
     await ensureRiderProfile({
       userId: session.user.id,
@@ -191,7 +233,6 @@ export async function signUpRider(
     console.warn('[@ridefood/supabase] ensureRiderProfile after signUp', ensureErr);
   }
 
-  // Brief retry if trigger lags (rare)
   let profile = await fetchProfile(session.user.id);
   if (!profile) {
     await new Promise((r) => setTimeout(r, 400));

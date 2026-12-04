@@ -16,8 +16,10 @@ import type {
   PaymentMethod,
   PricingMode,
   PromoCode,
+  AssignedDriverInfo,
   Restaurant,
   Ride,
+  RideChatMessage,
   RideStatus,
   RideStop,
   SubscriptionPlan,
@@ -30,6 +32,10 @@ import type {
   WalletTransaction,
   WithdrawalRequest,
   DriverDocument,
+  DriverDocType,
+  DriverOnboardingConfig,
+  DriverOnboardingStatus,
+  DriverVehicleInfo,
 } from './domain';
 
 /** Generic API envelope */
@@ -181,10 +187,17 @@ export interface WithdrawalCreateRequest {
 }
 
 export interface TripTransitionRequest {
-  action: 'accept' | 'arrive' | 'start' | 'complete' | 'cancel';
+  action: 'accept' | 'arrive' | 'start' | 'complete' | 'confirm_cash' | 'cancel';
   otp?: string;
   lat?: number;
   lng?: number;
+  /** Optional RPC metadata (maps to transition_ride.p_meta). */
+  meta?: Record<string, unknown>;
+}
+
+export interface RateRideRequest {
+  stars: number;
+  note?: string;
 }
 
 export interface BidCreateRequest {
@@ -223,6 +236,12 @@ export type VehicleTypesResponse = ApiSuccess<VehicleType[]>;
 export type ZonesResponse = ApiSuccess<DeliveryZone[]>;
 export type RideResponse = ApiSuccess<Ride>;
 export type RidesResponse = Paginated<Ride>;
+export type AssignedDriverResponse = ApiSuccess<AssignedDriverInfo>;
+export type RideChatMessagesResponse = ApiSuccess<RideChatMessage[]>;
+export type RideChatMessageResponse = ApiSuccess<RideChatMessage>;
+export interface RideChatSendRequest {
+  body: string;
+}
 export type BidsResponse = ApiSuccess<FareBid[]>;
 export type BidResponse = ApiSuccess<FareBid>;
 export type RestaurantsResponse = Paginated<Restaurant>;
@@ -248,6 +267,25 @@ export type SupportMessageResponse = ApiSuccess<SupportTicketMessage>;
 export type MarketKpisResponse = ApiSuccess<MarketKpis>;
 export type CityTemplatesResponse = ApiSuccess<CityPricingTemplate[]>;
 export type DocumentsResponse = ApiSuccess<DriverDocument[]>;
+export type DriverOnboardingResponse = ApiSuccess<DriverOnboardingStatus>;
+export type DriverOnboardingConfigResponse = ApiSuccess<DriverOnboardingConfig>;
+export type DriverVehicleResponse = ApiSuccess<DriverVehicleInfo>;
+
+export interface UploadDriverDocumentBody {
+  type: DriverDocType;
+  fileUrl: string;
+}
+
+export interface SubmitDriverVehicleBody {
+  /** Dynamic answers keyed by Admin vehicle requirement `key`. */
+  answers: Record<string, string>;
+  /** @deprecated Prefer answers.service_kind */
+  serviceKind?: string;
+  makeModel?: string;
+  plate?: string;
+  color?: string;
+  photoUrl?: string;
+}
 
 /** Supabase RPC request shapes */
 export interface CreateRideRpcArgs {
@@ -264,10 +302,12 @@ export interface CreateRideRpcArgs {
 
 export interface TransitionRideRpcArgs {
   p_ride_id: UUID;
-  p_action: 'accept' | 'arrive' | 'start' | 'complete' | 'cancel';
+  p_action: 'accept' | 'arrive' | 'start' | 'complete' | 'confirm_cash' | 'cancel';
   p_otp?: string | null;
   p_lat?: number | null;
   p_lng?: number | null;
+  /** Always send explicitly so PostgREST binds the single 6-arg signature. */
+  p_meta?: Record<string, unknown> | null;
 }
 
 export interface ApplyCityTemplateRpcArgs {
@@ -292,6 +332,7 @@ export type RealtimeChannel =
 export type RealtimeEventName =
   | 'ride.status_changed'
   | 'ride.location_updated'
+  | 'ride.message'
   | 'ride.bid_received'
   | 'ride.bid_updated'
   | 'ride.otp_revealed'
@@ -322,6 +363,11 @@ export interface RideLocationUpdatedPayload {
   point: GeoPoint;
   heading: number | null;
   speedMps: number | null;
+}
+
+export interface RideChatMessagePayload {
+  rideId: UUID;
+  message: RideChatMessage;
 }
 
 export interface BidRealtimePayload {

@@ -17,7 +17,6 @@ export default function PartnerProfileScreen() {
       </Text>
       <Text style={styles.meta}>{user?.phone}</Text>
       <Text style={styles.meta}>Thị trường: {market?.name ?? '—'}</Text>
-      <Text style={styles.hint}>LOCAL_MOCK_MODE — Phở Bà Năm seed data</Text>
 
       <Pressable style={styles.btn} onPress={() => void signOut()}>
         <Text style={styles.btnLabel}>Đăng xuất</Text>
