@@ -34,7 +34,7 @@ export default defineConfig(({ mode }) => {
 
   return {
     // Deployed under Vercel path /admin
-    base: '/admin/',
+    base: '/',
     plugins: [react()],
     envPrefix: ['VITE_', 'EXPO_PUBLIC_', 'NEXT_PUBLIC_'],
     define: {
