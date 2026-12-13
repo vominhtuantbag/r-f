@@ -195,9 +195,16 @@ export interface TripTransitionRequest {
   meta?: Record<string, unknown>;
 }
 
+/** Hướng đánh giá chuyến: Rider→Tài xế hoặc Tài xế→Rider. */
+export type RideRatingDirection = 'rider_to_driver' | 'driver_to_rider';
+
 export interface RateRideRequest {
   stars: number;
   note?: string;
+  /** Nhãn tiếng Việt (vd. Lịch sự, Đúng giờ). */
+  tags?: string[];
+  /** Mặc định `rider_to_driver` (tương thích API cũ). */
+  direction?: RideRatingDirection;
 }
 
 export interface BidCreateRequest {

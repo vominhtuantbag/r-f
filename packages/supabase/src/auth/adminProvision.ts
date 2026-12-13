@@ -502,3 +502,142 @@ export async function provisionRiderAccount(
 
   return { userId, phone, mocked: false };
 }
+
+export interface ProvisionPartnerInput {
+  phone: string;
+  password: string;
+  fullName: string;
+  email?: string | null;
+  marketId?: string | null;
+  locale?: string;
+}
+
+/**
+ * Create a Partner (restaurant owner) Auth user (phone + password) without displacing
+ * the admin session. Uses an ephemeral anon client (no service_role_key on client).
+ */
+export async function provisionPartnerAccount(
+  input: ProvisionPartnerInput,
+): Promise<ProvisionDriverResult> {
+  const phone = normalizeVnPhone(input.phone);
+  const authPhone = toSupabaseAuthPhone(phone);
+  const password = input.password;
+  const fullName = input.fullName.trim() || 'Chủ quán';
+  const parts = fullName.split(/\s+/).filter(Boolean);
+  const firstName = parts.length > 1 ? parts[parts.length - 1]! : fullName;
+  const lastName = parts.length > 1 ? parts.slice(0, -1).join(' ') : '';
+
+  if (!phone) throw new Error('Vui lòng nhập số điện thoại để tạo tài khoản quán');
+  if (!password || password.length < 6) {
+    throw new Error('Mật khẩu tối thiểu 6 ký tự');
+  }
+
+  if (isSupabaseMockMode()) {
+    const store = getMockStore();
+    const existing = store.users.find(
+      (u) => u.role === 'partner' && u.phone.replace(/\D/g, '') === phone.replace(/\D/g, ''),
+    );
+    if (existing) {
+      return { userId: existing.id, phone: existing.phone, mocked: true };
+    }
+    const id = newId('usr');
+    const now = new Date().toISOString();
+    const user: User = {
+      ...demoUsers.partner,
+      id,
+      role: 'partner',
+      phone,
+      phoneVerified: true,
+      firstName,
+      lastName,
+      email: input.email ?? null,
+      marketId: input.marketId ?? demoUsers.partner.marketId,
+      createdAt: now,
+      updatedAt: now,
+    };
+    store.users.unshift(user);
+    return { userId: id, phone, mocked: true };
+  }
+
+  const admin = getSupabase();
+  const {
+    data: { session: adminSession },
+  } = await admin.auth.getSession();
+  if (!adminSession) {
+    throw new Error('Phiên quản trị đã hết hạn. Đăng nhập lại Admin rồi thử.');
+  }
+
+  const env = getEnv();
+  const ephemeral = createSupabaseClient({
+    supabaseUrl: env.supabaseUrl,
+    supabaseAnonKey: env.supabaseAnonKey,
+    persistSession: false,
+    storage: createMemoryAuthStorage(),
+    detectSessionInUrl: false,
+  });
+
+  let userId: string | null = null;
+  try {
+    const { data, error } = await ephemeral.auth.signUp({
+      phone: authPhone,
+      password,
+      options: {
+        data: {
+          role: 'partner',
+          first_name: firstName,
+          last_name: lastName,
+          full_name: fullName,
+          phone,
+          locale: input.locale ?? 'vi',
+          market_id: input.marketId ?? null,
+        },
+      },
+    });
+    if (error) throw mapProvisionError(error);
+    userId = data.user?.id ?? null;
+    if (!userId) {
+      throw new Error('Supabase không trả về user id sau khi tạo tài khoản đối tác');
+    }
+  } finally {
+    try {
+      await ephemeral.auth.signOut();
+    } catch {
+      // ignore
+    }
+  }
+
+  const {
+    data: { session: stillAdmin },
+  } = await admin.auth.getSession();
+  if (!stillAdmin) {
+    const { error: restoreErr } = await admin.auth.setSession({
+      access_token: adminSession.access_token,
+      refresh_token: adminSession.refresh_token,
+    });
+    if (restoreErr) {
+      throw new Error(
+        'Đã tạo tài khoản đối tác nhưng phiên Admin bị mất. Đăng nhập lại Admin.',
+      );
+    }
+  }
+
+  await (admin as any)
+    .from('profiles')
+    .upsert(
+      {
+        id: userId,
+        role: 'partner',
+        first_name: firstName,
+        last_name: lastName,
+        phone,
+        email: input.email?.trim() || null,
+        market_id: input.marketId ?? null,
+        locale: input.locale ?? 'vi',
+        is_active: true,
+        updated_at: new Date().toISOString(),
+      },
+      { onConflict: 'id' },
+    );
+
+  return { userId, phone, mocked: false };
+}

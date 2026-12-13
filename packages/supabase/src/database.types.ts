@@ -79,8 +79,29 @@ export interface Database {
           otp_required: boolean;
           otp_code: string | null;
           tracking_token: string;
+          rating?: number | null;
+          rider_rated_at?: string | null;
+          driver_rating?: number | null;
+          driver_rated_at?: string | null;
           cancelled_by?: string | null;
           cancel_reason?: string | null;
+          created_at: string;
+          updated_at?: string;
+        };
+        Insert: Record<string, unknown>;
+        Update: Record<string, unknown>;
+        Relationships: EmptyRelationships;
+      };
+      ride_ratings: {
+        Row: {
+          id: string;
+          ride_id: string;
+          direction: 'rider_to_driver' | 'driver_to_rider';
+          reviewer_id: string;
+          reviewee_id: string;
+          rating: number;
+          comment: string | null;
+          tags: string[];
           created_at: string;
           updated_at?: string;
         };
@@ -122,6 +143,12 @@ export interface Database {
           payment_method: string;
           merged_batch_id: string | null;
           tracking_token: string;
+          accepted_by?: string | null;
+          partner_accepted_at?: string | null;
+          driver_accepted_at?: string | null;
+          ready_at?: string | null;
+          cancel_available_at?: string | null;
+          auto_cancel_at?: string | null;
           created_at: string;
           updated_at?: string;
         };
@@ -140,6 +167,7 @@ export interface Database {
           owner_id: string;
           market_id: string;
           currency_code: string;
+          partner_plan_tier?: string;
         };
         Insert: Record<string, unknown>;
         Update: Record<string, unknown>;
@@ -149,6 +177,8 @@ export interface Database {
         Row: {
           id: string;
           restaurant_id: string;
+          category_id?: string | null;
+          catalogue_id?: string | null;
           name: string;
           is_available: boolean;
         };
@@ -156,22 +186,95 @@ export interface Database {
         Update: Record<string, unknown>;
         Relationships: EmptyRelationships;
       };
-      menu_categories: {
+      food_categories: {
+        Row: {
+          id: string;
+          name: string;
+          slug: string;
+          description: string;
+          image_url: string | null;
+          is_active: boolean;
+          sort_order: number;
+          created_at: string;
+          updated_at: string;
+        };
+        Insert: {
+          id?: string;
+          name: string;
+          slug: string;
+          description?: string;
+          image_url?: string | null;
+          is_active?: boolean;
+          sort_order?: number;
+        };
+        Update: {
+          id?: string;
+          name?: string;
+          slug?: string;
+          description?: string;
+          image_url?: string | null;
+          is_active?: boolean;
+          sort_order?: number;
+        };
+        Relationships: EmptyRelationships;
+      };
+      restaurant_discounts: {
         Row: {
           id: string;
           restaurant_id: string;
+          menu_item_id: string | null;
+          title: string;
+          discount_type: 'percentage' | 'fixed';
+          discount_value: number;
+          min_order_minor: number;
+          max_discount_minor: number | null;
+          starts_at: string;
+          expires_at: string;
+          is_active: boolean;
+          created_at: string;
+          updated_at: string;
+        };
+        Insert: {
+          id?: string;
+          restaurant_id: string;
+          menu_item_id?: string | null;
+          title: string;
+          discount_type?: 'percentage' | 'fixed';
+          discount_value: number;
+          min_order_minor?: number;
+          max_discount_minor?: number | null;
+          starts_at?: string;
+          expires_at: string;
+          is_active?: boolean;
+        };
+        Update: {
+          title?: string;
+          discount_type?: 'percentage' | 'fixed';
+          discount_value?: number;
+          min_order_minor?: number;
+          max_discount_minor?: number | null;
+          starts_at?: string;
+          expires_at?: string;
+          is_active?: boolean;
+        };
+        Relationships: EmptyRelationships;
+      };
+      menu_categories: {
+        Row: {
+          id: string;
+          restaurant_id: string | null;
           name: string;
           sort_order: number;
         };
         Insert: {
           id?: string;
-          restaurant_id: string;
+          restaurant_id?: string | null;
           name: string;
           sort_order?: number;
         };
         Update: {
           id?: string;
-          restaurant_id?: string;
+          restaurant_id?: string | null;
           name?: string;
           sort_order?: number;
         };
@@ -1120,6 +1223,16 @@ export interface Database {
         };
         Returns: Database['public']['Tables']['rides']['Row'];
       };
+      submit_ride_rating: {
+        Args: {
+          p_ride_id: string;
+          p_direction: string;
+          p_rating: number;
+          p_comment?: string | null;
+          p_tags?: string[];
+        };
+        Returns: Database['public']['Tables']['rides']['Row'];
+      };
       place_fare_bid: {
         Args: {
           p_ride_id: string;
@@ -1195,6 +1308,111 @@ export interface Database {
       admin_deactivate_staff: {
         Args: { p_user_id: string };
         Returns: string;
+      };
+      driver_food_eligibility: {
+        Args: { p_driver_id?: string };
+        Returns: Json;
+      };
+      list_claimable_food_orders: {
+        Args: { p_limit?: number };
+        Returns: Json;
+      };
+      driver_claim_food_order: {
+        Args: { p_order_id: string };
+        Returns: Json;
+      };
+      partner_claim_food_order: {
+        Args: { p_order_id: string };
+        Returns: Json;
+      };
+      partner_mark_food_ready: {
+        Args: { p_order_id: string };
+        Returns: Json;
+      };
+      rider_cancel_food_order: {
+        Args: { p_order_id: string };
+        Returns: Json;
+      };
+      driver_pickup_food_order: {
+        Args: { p_order_id: string };
+        Returns: Json;
+      };
+      driver_complete_food_order: {
+        Args: { p_order_id: string };
+        Returns: Json;
+      };
+      list_my_active_food_orders: {
+        Args: { p_limit?: number };
+        Returns: Json;
+      };
+      job_auto_cancel_stale_food_orders: {
+        Args: Record<string, never>;
+        Returns: number;
+      };
+      partner_request_membership: {
+        Args: { p_tier: string; p_note?: string | null };
+        Returns: Json;
+      };
+      admin_approve_membership: {
+        Args: { p_request_id: string; p_days?: number; p_admin_note?: string | null };
+        Returns: Json;
+      };
+      admin_reject_membership: {
+        Args: { p_request_id: string; p_admin_note?: string | null };
+        Returns: Json;
+      };
+      admin_update_partner_membership: {
+        Args: {
+          p_restaurant_id: string;
+          p_tier: string;
+          p_status: string;
+          p_registered_at?: string | null;
+          p_expires_at?: string | null;
+          p_reissue_voucher?: boolean;
+        };
+        Returns: Json;
+      };
+      job_expire_partner_memberships: {
+        Args: Record<string, never>;
+        Returns: number;
+      };
+      restaurant_has_active_paid_plan: {
+        Args: { p_restaurant_id: string };
+        Returns: boolean;
+      };
+      claim_voucher: {
+        Args: { p_code: string };
+        Returns: Json;
+      };
+      list_my_vouchers: {
+        Args: Record<string, never>;
+        Returns: Json;
+      };
+      preview_vouchers_for_cart: {
+        Args: { p_restaurant_id: string; p_subtotal_minor: number };
+        Returns: Json;
+      };
+      reserve_order_voucher: {
+        Args: { p_order_id: string; p_user_voucher_id: string };
+        Returns: Json;
+      };
+      partner_create_store_promo: {
+        Args: {
+          p_title: string;
+          p_discount_type: string;
+          p_discount_value: number;
+          p_min_order_minor: number;
+          p_valid_from: string;
+          p_valid_to: string;
+          p_total_quantity?: number | null;
+          p_max_uses_per_rider: number;
+          p_terms: string;
+        };
+        Returns: Json;
+      };
+      list_store_promos_for_rider: {
+        Args: { p_restaurant_id: string };
+        Returns: Json;
       };
     };
     Enums: {

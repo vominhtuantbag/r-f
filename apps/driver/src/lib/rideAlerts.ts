@@ -1,5 +1,26 @@
 import { Alert, Platform } from 'react-native';
 
+function showWebNotification(title: string, body: string, tag: string): void {
+  if (Platform.OS !== 'web' || typeof window === 'undefined' || !('Notification' in window)) {
+    return;
+  }
+  const show = () => {
+    try {
+      // eslint-disable-next-line no-new
+      new Notification(title, { body, tag });
+    } catch {
+      // Ignore browsers that block Notification construction.
+    }
+  };
+  if (Notification.permission === 'granted') {
+    show();
+  } else if (Notification.permission !== 'denied') {
+    void Notification.requestPermission().then((p) => {
+      if (p === 'granted') show();
+    });
+  }
+}
+
 /** In-app + web push-style alert when a new trip is available. */
 export function notifyIncomingRide(opts: {
   code: string;
@@ -13,22 +34,18 @@ export function notifyIncomingRide(opts: {
     : `Chuyến ${opts.code} (${service}) đang chờ nhận.`;
 
   Alert.alert(title, body);
+  showWebNotification(title, body, `ride-${opts.code}`);
+}
 
-  if (Platform.OS === 'web' && typeof window !== 'undefined' && 'Notification' in window) {
-    const show = () => {
-      try {
-        // eslint-disable-next-line no-new
-        new Notification(title, { body, tag: `ride-${opts.code}` });
-      } catch {
-        // Ignore browsers that block Notification construction.
-      }
-    };
-    if (Notification.permission === 'granted') {
-      show();
-    } else if (Notification.permission !== 'denied') {
-      void Notification.requestPermission().then((p) => {
-        if (p === 'granted') show();
-      });
-    }
-  }
+/** In-app + web alert when a claimable food order arrives (Nhận đơn). */
+export function notifyIncomingFoodOrder(opts: {
+  code: string;
+  restaurantName?: string;
+}): void {
+  const title = 'Nhận đơn';
+  const place = opts.restaurantName?.trim() || 'quán ăn';
+  const body = `Đơn đồ ăn ${opts.code} từ ${place} đang chờ nhận.`;
+
+  Alert.alert(title, body);
+  showWebNotification(title, body, `food-${opts.code}`);
 }

@@ -84,6 +84,7 @@ import { IntercityRouteFormPage } from './pages/IntercityRouteFormPage';
 import { IntercityRoutesListPage } from './pages/IntercityRoutesListPage';
 import { SubscriptionFormPage } from './pages/SubscriptionFormPage';
 import { SubscriptionsListPage } from './pages/SubscriptionsListPage';
+import { PartnerMembershipsPage } from './pages/PartnerMembershipsPage';
 import { TimeSlotFormPage } from './pages/TimeSlotFormPage';
 import { TimeSlotsListPage } from './pages/TimeSlotsListPage';
 import { SystemHealthPage } from './pages/SystemHealthPage';
@@ -178,6 +179,7 @@ export default function App() {
                     <Route path="campaigns" element={<CampaignsListPage />} />
                     <Route path="campaigns/add" element={<CampaignFormPage />} />
                     <Route path="campaigns/edit/:id" element={<CampaignFormPage />} />
+                    <Route path="partner-memberships" element={<PartnerMembershipsPage />} />
                     <Route path="subscriptions" element={<SubscriptionsListPage />} />
                     <Route path="subscriptions/add" element={<SubscriptionFormPage />} />
                     <Route path="subscriptions/edit/:id" element={<SubscriptionFormPage />} />

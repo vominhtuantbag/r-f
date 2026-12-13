@@ -228,6 +228,28 @@ export async function rpcTrackOrder(token: string, client?: RideFoodSupabase) {
   return data;
 }
 
+/** Gửi đánh giá 2 chiều (rider_to_driver | driver_to_rider) — idempotent. */
+export async function rpcSubmitRideRating(
+  args: {
+    rideId: string;
+    direction: 'rider_to_driver' | 'driver_to_rider';
+    rating: number;
+    comment?: string | null;
+    tags?: string[];
+  },
+  client?: RideFoodSupabase,
+) {
+  const { data, error } = await clientOr(client).rpc('submit_ride_rating', {
+    p_ride_id: args.rideId,
+    p_direction: args.direction,
+    p_rating: Math.round(args.rating),
+    p_comment: args.comment ?? null,
+    p_tags: args.tags ?? [],
+  });
+  if (error) throwRpcError(error, 'submit_ride_rating failed');
+  return Array.isArray(data) ? data[0] ?? null : data;
+}
+
 export async function fetchMarketKpis(marketId: string, client?: RideFoodSupabase) {
   const { data, error } = await clientOr(client)
     .from('v_market_kpis')
@@ -236,4 +258,319 @@ export async function fetchMarketKpis(marketId: string, client?: RideFoodSupabas
     .maybeSingle();
   if (error) throw error;
   return data;
+}
+
+/* ─── Food-order lifecycle A–E ─── */
+
+export async function rpcDriverFoodEligibility(client?: RideFoodSupabase) {
+  const { data, error } = await clientOr(client).rpc('driver_food_eligibility');
+  if (error) throwRpcError(error, 'driver_food_eligibility failed');
+  return data as {
+    eligible: boolean;
+    open_rides: number;
+    open_food_orders: number;
+    max_food_orders: number;
+    reason: string | null;
+  };
+}
+
+export async function rpcListClaimableFoodOrders(
+  limit = 20,
+  client?: RideFoodSupabase,
+) {
+  const { data, error } = await clientOr(client).rpc('list_claimable_food_orders', {
+    p_limit: limit,
+  });
+  if (error) throwRpcError(error, 'list_claimable_food_orders failed');
+  return data as {
+    eligible: boolean;
+    orders: Array<Record<string, unknown>>;
+    eligibility: Record<string, unknown>;
+  };
+}
+
+export async function rpcDriverClaimFoodOrder(
+  orderId: string,
+  client?: RideFoodSupabase,
+) {
+  const { data, error } = await clientOr(client).rpc('driver_claim_food_order', {
+    p_order_id: orderId,
+  });
+  if (error) throwRpcError(error, 'driver_claim_food_order failed');
+  return data as {
+    ok: boolean;
+    code?: string;
+    message?: string;
+    already?: boolean;
+    order?: Record<string, unknown>;
+  };
+}
+
+export async function rpcPartnerClaimFoodOrder(
+  orderId: string,
+  client?: RideFoodSupabase,
+) {
+  const { data, error } = await clientOr(client).rpc('partner_claim_food_order', {
+    p_order_id: orderId,
+  });
+  if (error) throwRpcError(error, 'partner_claim_food_order failed');
+  return data as {
+    ok: boolean;
+    code?: string;
+    message?: string;
+    order?: Record<string, unknown>;
+  };
+}
+
+export async function rpcPartnerMarkFoodReady(
+  orderId: string,
+  client?: RideFoodSupabase,
+) {
+  const { data, error } = await clientOr(client).rpc('partner_mark_food_ready', {
+    p_order_id: orderId,
+  });
+  if (error) throwRpcError(error, 'partner_mark_food_ready failed');
+  return data as {
+    ok: boolean;
+    code?: string;
+    message?: string;
+    order?: Record<string, unknown>;
+  };
+}
+
+export async function rpcRiderCancelFoodOrder(
+  orderId: string,
+  client?: RideFoodSupabase,
+) {
+  const { data, error } = await clientOr(client).rpc('rider_cancel_food_order', {
+    p_order_id: orderId,
+  });
+  if (error) throwRpcError(error, 'rider_cancel_food_order failed');
+  return data as {
+    ok: boolean;
+    code?: string;
+    message?: string;
+    order?: Record<string, unknown>;
+  };
+}
+
+export async function rpcDriverPickupFoodOrder(
+  orderId: string,
+  client?: RideFoodSupabase,
+) {
+  const { data, error } = await clientOr(client).rpc('driver_pickup_food_order', {
+    p_order_id: orderId,
+  });
+  if (error) throwRpcError(error, 'driver_pickup_food_order failed');
+  return data as {
+    ok: boolean;
+    code?: string;
+    message?: string;
+    order?: Record<string, unknown>;
+  };
+}
+
+export async function rpcDriverCompleteFoodOrder(
+  orderId: string,
+  client?: RideFoodSupabase,
+) {
+  const { data, error } = await clientOr(client).rpc('driver_complete_food_order', {
+    p_order_id: orderId,
+  });
+  if (error) throwRpcError(error, 'driver_complete_food_order failed');
+  return data as {
+    ok: boolean;
+    code?: string;
+    message?: string;
+    order?: Record<string, unknown>;
+  };
+}
+
+export async function rpcListMyActiveFoodOrders(
+  limit = 10,
+  client?: RideFoodSupabase,
+) {
+  const { data, error } = await clientOr(client).rpc('list_my_active_food_orders', {
+    p_limit: limit,
+  });
+  if (error) throwRpcError(error, 'list_my_active_food_orders failed');
+  return data as {
+    orders: Array<Record<string, unknown>>;
+  };
+}
+
+export async function rpcAutoCancelStaleFoodOrders(client?: RideFoodSupabase) {
+  const { data, error } = await clientOr(client).rpc('job_auto_cancel_stale_food_orders');
+  if (error) throwRpcError(error, 'job_auto_cancel_stale_food_orders failed');
+  return Number(data ?? 0);
+}
+
+export async function rpcPartnerRequestMembership(
+  tier: string,
+  note?: string | null,
+  client?: RideFoodSupabase,
+) {
+  const { data, error } = await clientOr(client).rpc('partner_request_membership', {
+    p_tier: tier,
+    p_note: note ?? null,
+  });
+  if (error) throwRpcError(error, 'partner_request_membership failed');
+  return data as {
+    ok: boolean;
+    code?: string;
+    message?: string;
+    request?: Record<string, unknown>;
+  };
+}
+
+export async function rpcAdminApproveMembership(
+  requestId: string,
+  days = 30,
+  adminNote?: string | null,
+  client?: RideFoodSupabase,
+) {
+  const { data, error } = await clientOr(client).rpc('admin_approve_membership', {
+    p_request_id: requestId,
+    p_days: days,
+    p_admin_note: adminNote ?? null,
+  });
+  if (error) throwRpcError(error, 'admin_approve_membership failed');
+  return data as {
+    ok: boolean;
+    code?: string;
+    message?: string;
+    request?: Record<string, unknown>;
+    voucher_id?: string | null;
+  };
+}
+
+export async function rpcAdminRejectMembership(
+  requestId: string,
+  adminNote?: string | null,
+  client?: RideFoodSupabase,
+) {
+  const { data, error } = await clientOr(client).rpc('admin_reject_membership', {
+    p_request_id: requestId,
+    p_admin_note: adminNote ?? null,
+  });
+  if (error) throwRpcError(error, 'admin_reject_membership failed');
+  return data as {
+    ok: boolean;
+    code?: string;
+    message?: string;
+    request?: Record<string, unknown>;
+  };
+}
+
+export async function rpcPartnerCreateStorePromo(
+  args: {
+    title: string;
+    discountType: 'percentage' | 'fixed';
+    discountValue: number;
+    minOrderMinor: number;
+    validFrom: string;
+    validTo: string;
+    totalQuantity: number | null;
+    maxUsesPerRider: number;
+    terms: string;
+  },
+  client?: RideFoodSupabase,
+) {
+  const { data, error } = await clientOr(client).rpc('partner_create_store_promo', {
+    p_title: args.title,
+    p_discount_type: args.discountType,
+    p_discount_value: args.discountValue,
+    p_min_order_minor: args.minOrderMinor,
+    p_valid_from: args.validFrom,
+    p_valid_to: args.validTo,
+    p_total_quantity: args.totalQuantity,
+    p_max_uses_per_rider: args.maxUsesPerRider,
+    p_terms: args.terms,
+  });
+  if (error) throwRpcError(error, 'partner_create_store_promo failed');
+  return data as { ok: boolean; message?: string; id?: string; code?: string };
+}
+
+export async function rpcListStorePromosForRider(
+  restaurantId: string,
+  client?: RideFoodSupabase,
+) {
+  const { data, error } = await clientOr(client).rpc('list_store_promos_for_rider', {
+    p_restaurant_id: restaurantId,
+  });
+  if (error) throwRpcError(error, 'list_store_promos_for_rider failed');
+  return (data ?? []) as Array<Record<string, unknown>>;
+}
+
+export async function rpcClaimVoucher(code: string, client?: RideFoodSupabase) {
+  const { data, error } = await clientOr(client).rpc('claim_voucher', { p_code: code });
+  if (error) throwRpcError(error, 'claim_voucher failed');
+  return data as { ok: boolean; message?: string; user_voucher_id?: string };
+}
+
+export async function rpcListMyVouchers(client?: RideFoodSupabase) {
+  const { data, error } = await clientOr(client).rpc('list_my_vouchers');
+  if (error) throwRpcError(error, 'list_my_vouchers failed');
+  return (data ?? []) as Array<Record<string, unknown>>;
+}
+
+export async function rpcPreviewVouchersForCart(
+  restaurantId: string,
+  subtotalMinor: number,
+  client?: RideFoodSupabase,
+) {
+  const { data, error } = await clientOr(client).rpc('preview_vouchers_for_cart', {
+    p_restaurant_id: restaurantId,
+    p_subtotal_minor: subtotalMinor,
+  });
+  if (error) throwRpcError(error, 'preview_vouchers_for_cart failed');
+  return (data ?? []) as Array<Record<string, unknown>>;
+}
+
+export async function rpcReserveOrderVoucher(
+  orderId: string,
+  userVoucherId: string,
+  client?: RideFoodSupabase,
+) {
+  const { data, error } = await clientOr(client).rpc('reserve_order_voucher', {
+    p_order_id: orderId,
+    p_user_voucher_id: userVoucherId,
+  });
+  if (error) throwRpcError(error, 'reserve_order_voucher failed');
+  return data as {
+    ok: boolean;
+    message?: string;
+    discount_minor?: number;
+    wallet_credit_minor?: number;
+    funding_source?: string;
+  };
+}
+
+export async function rpcAdminUpdatePartnerMembership(
+  opts: {
+    restaurantId: string;
+    tier: string;
+    status: string;
+    registeredAt?: string | null;
+    expiresAt?: string | null;
+    reissueVoucher?: boolean;
+  },
+  client?: RideFoodSupabase,
+) {
+  const { data, error } = await clientOr(client).rpc('admin_update_partner_membership', {
+    p_restaurant_id: opts.restaurantId,
+    p_tier: opts.tier,
+    p_status: opts.status,
+    p_registered_at: opts.registeredAt ?? null,
+    p_expires_at: opts.expiresAt ?? null,
+    p_reissue_voucher: Boolean(opts.reissueVoucher),
+  });
+  if (error) throwRpcError(error, 'admin_update_partner_membership failed');
+  return data as {
+    ok: boolean;
+    code?: string;
+    message?: string;
+    restaurant?: Record<string, unknown>;
+    voucher_id?: string | null;
+  };
 }

@@ -16,18 +16,21 @@ import {
   type RideFoodApi,
 } from '@ridefood/api';
 import { createTheme, getEnv, type AppTheme } from '@ridefood/config';
-import { demoUsers, getMockStore, IDS } from '@ridefood/supabase';
+import {
+  getSupabase,
+  isSupabaseMockMode,
+  signOut as supabaseSignOut,
+} from '@ridefood/supabase';
 import type { AuthTokens, Market, User } from '@ridefood/types';
-import { loadJson, loadTokens, saveJson, saveTokens, USER_KEY } from '../lib/storage';
-
-function mockTokens(userId: string): AuthTokens {
-  return {
-    accessToken: `mock-access-${userId}`,
-    refreshToken: `mock-refresh-${userId}`,
-    tokenType: 'Bearer',
-    expiresIn: 86_400,
-  };
-}
+import {
+  clearPartnerAuthStorage,
+  loadJson,
+  loadTokens,
+  saveJson,
+  saveTokens,
+  USER_KEY,
+} from '../lib/storage';
+import { BRAND } from '../theme/brand';
 
 interface AuthContextValue {
   user: User | null;
@@ -131,33 +134,58 @@ export function AppProviders({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     let cancelled = false;
     (async () => {
-      const [storedTokens, storedUser] = await Promise.all([
-        loadTokens(),
-        loadJson<User>(USER_KEY),
-      ]);
-      if (cancelled) return;
-
-      if (storedTokens && storedUser) {
-        tokenRef.current = storedTokens;
-        setTokensState(storedTokens);
-        setUser(storedUser);
-        if (env.isMockMode) getMockStore().currentUserId = storedUser.id;
-        client.setLocale(storedUser.locale || env.defaultLocale);
-      } else if (env.isMockMode) {
-        const demo = demoUsers.partner;
-        const nextTokens = mockTokens(demo.id);
-        getMockStore().currentUserId = demo.id;
-        tokenRef.current = nextTokens;
-        setTokensState(nextTokens);
-        setUser(demo);
-        client.setLocale(demo.locale || env.defaultLocale);
-        await Promise.all([saveTokens(nextTokens), saveJson(USER_KEY, demo)]);
-      } else if (storedTokens) {
-        tokenRef.current = storedTokens;
-        setTokensState(storedTokens);
-        if (storedUser) {
+      if (!isSupabaseMockMode()) {
+        try {
+          const sb = getSupabase();
+          const { data } = await sb.auth.getSession();
+          const sbSession = data.session;
+          if (sbSession?.access_token && sbSession.user) {
+            const nextTokens: AuthTokens = {
+              accessToken: sbSession.access_token,
+              refreshToken: sbSession.refresh_token ?? '',
+              tokenType: 'Bearer',
+              expiresIn: sbSession.expires_in ?? 3600,
+            };
+            const storedUser = await loadJson<User>(USER_KEY);
+            const resolvedUser: User =
+              storedUser && storedUser.id === sbSession.user.id
+                ? storedUser
+                : {
+                    id: sbSession.user.id,
+                    role: 'partner',
+                    email: sbSession.user.email ?? null,
+                    phone: sbSession.user.phone ?? '',
+                    phoneVerified: true,
+                    firstName: '',
+                    lastName: '',
+                    avatarUrl: null,
+                    locale: 'vi',
+                    marketId: null,
+                    walletBalanceMinor: 0,
+                    createdAt: sbSession.user.created_at ?? new Date().toISOString(),
+                    updatedAt: new Date().toISOString(),
+                  };
+            if (!cancelled) {
+              tokenRef.current = nextTokens;
+              setTokensState(nextTokens);
+              setUser(resolvedUser);
+              client.setLocale('vi');
+            }
+          } else {
+            await Promise.all([saveTokens(null), saveJson(USER_KEY, null)]);
+          }
+        } catch {
+          await Promise.all([saveTokens(null), saveJson(USER_KEY, null)]);
+        }
+      } else {
+        const [storedTokens, storedUser] = await Promise.all([
+          loadTokens(),
+          loadJson<User>(USER_KEY),
+        ]);
+        if (!cancelled && storedTokens && storedUser) {
+          tokenRef.current = storedTokens;
+          setTokensState(storedTokens);
           setUser(storedUser);
-          client.setLocale(storedUser.locale || env.defaultLocale);
         }
       }
 
@@ -166,38 +194,17 @@ export function AppProviders({ children }: { children: React.ReactNode }) {
         const first = markets.data[0];
         if (!cancelled && first) setMarket(first);
       } catch {
-        if (env.isMockMode && !cancelled) {
-          setMarket({
-            id: IDS.marketHcm,
-            name: 'TP. Hồ Chí Minh',
-            slug: 'ho-chi-minh',
-            countryCode: 'VN',
-            timezone: 'Asia/Ho_Chi_Minh',
-            currency: {
-              code: 'VND',
-              symbol: '₫',
-              decimalPlaces: 0,
-              name: 'Vietnamese Dong',
-            },
-            pricingMode: 'bidding',
-            otpTripStartEnabled: true,
-            biddingEnabled: true,
-            surgeEnabled: true,
-            isActive: true,
-            bounds: null,
-            center: { lat: 10.7769, lng: 106.7009 },
-          });
-        }
+        // ignore
       }
 
-      setIsReady(true);
+      if (!cancelled) setIsReady(true);
       void realtime.connect();
     })();
     return () => {
       cancelled = true;
       realtime.disconnect();
     };
-  }, [api.markets, client, env.defaultLocale, env.isMockMode, realtime]);
+  }, [api.markets, client, realtime]);
 
   const setSession = useCallback(
     async (nextUser: User, nextTokens: AuthTokens) => {
@@ -212,6 +219,18 @@ export function AppProviders({ children }: { children: React.ReactNode }) {
 
   const signOut = useCallback(async () => {
     try {
+      if (!isSupabaseMockMode()) {
+        try {
+          await supabaseSignOut();
+        } catch {
+          // Đảm bảo vẫn xóa phiên cục bộ ngay cả khi mạng gián đoạn
+          await getSupabase().auth.signOut({ scope: 'local' });
+        }
+      }
+    } catch {
+      // ignore
+    }
+    try {
       await api.auth.logout();
     } catch {
       // ignore
@@ -219,7 +238,7 @@ export function AppProviders({ children }: { children: React.ReactNode }) {
     tokenRef.current = null;
     setUser(null);
     setTokensState(null);
-    await Promise.all([saveTokens(null), saveJson(USER_KEY, null)]);
+    await clearPartnerAuthStorage();
   }, [api.auth]);
 
   const refreshMe = useCallback(async () => {
@@ -250,8 +269,8 @@ export function AppProviders({ children }: { children: React.ReactNode }) {
 
   if (!isReady) {
     return (
-      <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center' }}>
-        <ActivityIndicator color={theme.colors.primary} size="large" />
+      <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', backgroundColor: BRAND.bg }}>
+        <ActivityIndicator color={BRAND.tealDark} size="large" />
       </View>
     );
   }

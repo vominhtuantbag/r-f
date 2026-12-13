@@ -273,6 +273,9 @@ export async function handleMockRequest<T>(options: {
         otpRequired: market.otpTripStartEnabled,
         trackingToken: newId('trk'),
         rating: null,
+        riderRatedAt: null,
+        driverRating: null,
+        driverRatedAt: null,
         notes: req.notes ?? null,
         acceptedAt: null,
         arrivedAt: null,
@@ -462,6 +465,63 @@ export async function handleMockRequest<T>(options: {
           400,
         );
       }
+    }
+
+    if (rideId && segments[2] === 'rate' && method === 'POST') {
+      const idx = store.rides.findIndex((r) => r.id === rideId);
+      if (idx < 0) throw new ApiClientError({ message: 'Ride not found', status: 404 }, 404);
+      const ride = store.rides[idx]!;
+      const stars = Number(body.stars ?? body.rating ?? 0);
+      if (!Number.isFinite(stars) || stars < 1 || stars > 5) {
+        throw new ApiClientError(
+          { message: 'Điểm đánh giá phải từ 1 đến 5 sao', status: 400 },
+          400,
+        );
+      }
+      const direction =
+        String(body.direction ?? 'rider_to_driver') === 'driver_to_rider'
+          ? 'driver_to_rider'
+          : 'rider_to_driver';
+      const now = new Date().toISOString();
+      if (direction === 'rider_to_driver') {
+        if (ride.rating != null || ride.riderRatedAt) {
+          return ok(ride) as T;
+        }
+        if (
+          ride.paymentMethod === 'cash' &&
+          ride.paymentStatus !== 'paid' &&
+          !ride.cashConfirmedAt
+        ) {
+          throw new ApiClientError(
+            {
+              message: 'Chờ tài xế xác nhận đã nhận tiền mặt trước khi đánh giá',
+              status: 409,
+              code: 'CASH_NOT_CONFIRMED',
+            },
+            409,
+          );
+        }
+        store.rides[idx] = {
+          ...ride,
+          rating: Math.round(stars),
+          riderRatedAt: now,
+          notes:
+            typeof body.note === 'string' && body.note.trim()
+              ? body.note.trim()
+              : ride.notes,
+          updatedAt: now,
+        };
+      } else {
+        if (ride.driverRatedAt) return ok(ride) as T;
+        store.rides[idx] = {
+          ...ride,
+          driverRating: Math.round(stars),
+          driverRatedAt: now,
+          updatedAt: now,
+        };
+      }
+      persistMockRideBridge();
+      return ok(store.rides[idx]) as T;
     }
 
     if (rideId && segments[2] === 'driver' && method === 'GET') {

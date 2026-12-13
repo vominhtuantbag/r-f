@@ -47,7 +47,8 @@ function RootNavigator() {
           <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
           <Stack.Screen name="ride" options={{ headerShown: false }} />
           <Stack.Screen name="food/restaurant/[id]" options={{ title: 'Restaurant' }} />
-          <Stack.Screen name="food/checkout" options={{ title: 'Checkout' }} />
+          <Stack.Screen name="food/checkout" options={{ title: 'Thanh toán' }} />
+          <Stack.Screen name="vouchers" options={{ headerShown: false }} />
           <Stack.Screen name="support/chat" options={{ title: 'Support' }} />
           <Stack.Screen
             name="auth/login"

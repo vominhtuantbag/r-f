@@ -596,44 +596,34 @@ export async function loadFoodMarkets(): Promise<AdminMarketOption[]> {
   return loadMarkets();
 }
 
-/* ─── Category CRUD (menu_categories: id, restaurant_id, name, sort_order) ─── */
+/* ─── Global Admin Catalogue CRUD (public.food_categories — tách biệt với Nhóm thực đơn của quán) ─── */
 
-const MENU_CATEGORY_SELECT = 'id, restaurant_id, name, sort_order';
+const FOOD_CATEGORY_SELECT =
+  'id, name, slug, description, image_url, is_active, sort_order, created_at, updated_at';
 
-type MenuCategoryRow = {
+type FoodCategoryRow = {
   id: string;
-  restaurant_id: string;
   name: string;
+  slug: string;
+  description: string | null;
+  image_url: string | null;
+  is_active: boolean;
   sort_order: number;
+  created_at: string;
+  updated_at: string;
 };
 
-function menuCategoryToAdmin(row: MenuCategoryRow): AdminFoodCategory {
-  const now = '1970-01-01T00:00:00.000Z';
+function foodCategoryToAdmin(row: FoodCategoryRow): AdminFoodCategory {
   return {
     id: row.id,
     name: row.name,
-    slug: slugifyVi(row.name),
-    // description / isActive / image are Admin UI-only — not in menu_categories
-    description: '',
-    isActive: true,
-    imageDataUrl: null,
-    createdAt: now,
-    updatedAt: now,
+    slug: row.slug || slugifyVi(row.name),
+    description: row.description ?? '',
+    isActive: Boolean(row.is_active),
+    imageDataUrl: row.image_url ?? null,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
   };
-}
-
-async function resolveRestaurantIdForCategory(): Promise<string> {
-  const { data, error } = await getSupabase()
-    .from('restaurants')
-    .select('id')
-    .order('name', { ascending: true })
-    .limit(1)
-    .maybeSingle();
-  if (error) throw new Error(`Không tìm quán để gắn danh mục: ${error.message}`);
-  if (!data?.id) {
-    throw new Error('Cần có ít nhất một quán ăn trước khi tạo danh mục món.');
-  }
-  return String(data.id);
 }
 
 export async function loadFoodCategories(): Promise<AdminFoodCategory[]> {
@@ -642,13 +632,13 @@ export async function loadFoodCategories(): Promise<AdminFoodCategory[]> {
   }
 
   const { data, error } = await getSupabase()
-    .from('menu_categories')
-    .select(MENU_CATEGORY_SELECT)
+    .from('food_categories')
+    .select(FOOD_CATEGORY_SELECT)
     .order('sort_order', { ascending: true })
     .order('name', { ascending: true });
   if (error) throw new Error(`Không tải danh mục món: ${error.message}`);
-  return ((data as MenuCategoryRow[] | null) ?? [])
-    .map(menuCategoryToAdmin)
+  return ((data as FoodCategoryRow[] | null) ?? [])
+    .map(foodCategoryToAdmin)
     .sort((a, b) => a.name.localeCompare(b.name, 'vi'));
 }
 
@@ -658,16 +648,13 @@ export async function getFoodCategory(id: string): Promise<AdminFoodCategory | n
   }
 
   const { data, error } = await getSupabase()
-    .from('menu_categories')
-    .select(MENU_CATEGORY_SELECT)
+    .from('food_categories')
+    .select(FOOD_CATEGORY_SELECT)
     .eq('id', id)
     .maybeSingle();
   if (error) throw new Error(`Không tải danh mục món: ${error.message}`);
   if (!data) return null;
-  const mapped = menuCategoryToAdmin(data as MenuCategoryRow);
-  // Preserve UI-only fields from the in-memory seed mirror when editing the same id is unlikely;
-  // form may still show empty description / always-active for live rows.
-  return mapped;
+  return foodCategoryToAdmin(data as FoodCategoryRow);
 }
 
 export async function saveFoodCategory(
@@ -687,44 +674,45 @@ export async function saveFoodCategory(
     if (editId) {
       if (!isUuid(editId)) throw new Error('Không tìm thấy danh mục.');
       const { data, error } = await sb
-        .from('menu_categories')
-        .update({ name })
+        .from('food_categories')
+        .update({
+          name,
+          slug,
+          description: input.description.trim(),
+          is_active: input.isActive,
+          image_url: input.imageDataUrl,
+        })
         .eq('id', editId)
-        .select(MENU_CATEGORY_SELECT)
+        .select(FOOD_CATEGORY_SELECT)
         .maybeSingle();
       if (error) throw new Error(`Không cập nhật danh mục: ${error.message}`);
       if (!data) throw new Error('Không tìm thấy danh mục.');
-      const mapped = menuCategoryToAdmin(data as MenuCategoryRow);
-      mapped.description = input.description.trim();
-      mapped.isActive = input.isActive;
-      mapped.imageDataUrl = input.imageDataUrl;
-      mapped.slug = slug;
-      return mapped;
+      return foodCategoryToAdmin(data as FoodCategoryRow);
     }
 
-    const restaurantId = await resolveRestaurantIdForCategory();
     const { data: maxRow } = await sb
-      .from('menu_categories')
+      .from('food_categories')
       .select('sort_order')
-      .eq('restaurant_id', restaurantId)
       .order('sort_order', { ascending: false })
       .limit(1)
       .maybeSingle();
     const sortOrder = (Number(maxRow?.sort_order) || 0) + 1;
 
     const { data, error } = await sb
-      .from('menu_categories')
-      .insert({ restaurant_id: restaurantId, name, sort_order: sortOrder })
-      .select(MENU_CATEGORY_SELECT)
+      .from('food_categories')
+      .insert({
+        name,
+        slug,
+        description: input.description.trim(),
+        is_active: input.isActive,
+        image_url: input.imageDataUrl,
+        sort_order: sortOrder,
+      })
+      .select(FOOD_CATEGORY_SELECT)
       .maybeSingle();
     if (error) throw new Error(`Không tạo danh mục: ${error.message}`);
     if (!data) throw new Error('Không tạo được danh mục.');
-    const mapped = menuCategoryToAdmin(data as MenuCategoryRow);
-    mapped.description = input.description.trim();
-    mapped.isActive = input.isActive;
-    mapped.imageDataUrl = input.imageDataUrl;
-    mapped.slug = slug;
-    return mapped;
+    return foodCategoryToAdmin(data as FoodCategoryRow);
   }
 
   const dup = categoryStore.find((c) => c.slug === slug && c.id !== editId);
@@ -765,16 +753,15 @@ export async function saveFoodCategory(
 export async function setFoodCategoryActive(id: string, isActive: boolean): Promise<void> {
   assertMockWritable();
   if (!isSupabaseMockMode()) {
-    // menu_categories has no is_active column — soft status is Admin UI-only.
     if (!isUuid(id)) throw new Error('Không tìm thấy danh mục.');
     const { data, error } = await getSupabase()
-      .from('menu_categories')
-      .select('id')
+      .from('food_categories')
+      .update({ is_active: isActive })
       .eq('id', id)
+      .select('id')
       .maybeSingle();
     if (error) throw new Error(`Không cập nhật trạng thái danh mục: ${error.message}`);
     if (!data) throw new Error('Không tìm thấy danh mục.');
-    void isActive;
     return;
   }
   const idx = categoryStore.findIndex((c) => c.id === id);
@@ -786,7 +773,7 @@ export async function deleteFoodCategory(id: string): Promise<void> {
   assertMockWritable();
   if (!isSupabaseMockMode()) {
     if (!isUuid(id)) throw new Error('Không tìm thấy danh mục.');
-    const { error } = await getSupabase().from('menu_categories').delete().eq('id', id);
+    const { error } = await getSupabase().from('food_categories').delete().eq('id', id);
     if (error) throw new Error(`Không xóa danh mục: ${error.message}`);
     return;
   }

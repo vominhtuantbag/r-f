@@ -29,7 +29,7 @@ export function FoodMerchantList({
 }: FoodMerchantListProps) {
   return (
     <View style={styles.wrap}>
-      <FoodSectionHeader title="Quán gần bạn" onPressAction={onSeeAll} />
+      <FoodSectionHeader title="Gợi ý" onPressAction={onSeeAll} />
 
       <ScrollView
         horizontal

@@ -332,8 +332,22 @@ export function ActiveTripOverlay({
               setBusy(false);
             }
           },
-          onSubmitRatingAndNextTrip: async () => {
+          onSubmitRatingAndNextTrip: async (payload) => {
             setBusy(false);
+            if (!isMockTripId(trip.rideId) && payload.rating >= 1) {
+              try {
+                await api.rides.rate(trip.rideId, {
+                  stars: payload.rating,
+                  tags: payload.tags,
+                  note: payload.tags.length
+                    ? payload.tags.join(', ')
+                    : undefined,
+                  direction: 'driver_to_rider',
+                });
+              } catch {
+                /* soft-fail: vẫn đóng & tìm chuyến tiếp */
+              }
+            }
             clearActiveTripSession();
             driverSession?.clearActiveRide();
             onClose();

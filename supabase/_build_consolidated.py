@@ -121,22 +121,57 @@ blob = make_policies_idempotent(blob)
 
 old_drivers = """create policy drivers_read on public.drivers for select
   using (id = auth.uid() or public.is_staff());"""
-new_drivers = """create policy drivers_read on public.drivers for select
+# SECURITY DEFINER helpers — never EXISTS food_orders/rides under drivers RLS
+# (cycles with food_orders_select that checks approved drivers).
+new_drivers = """create or replace function public.is_approved_driver(p_uid uuid default auth.uid())
+returns boolean
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select exists (
+    select 1 from public.drivers d
+    where d.id = p_uid
+      and d.verification_status = 'approved'
+  );
+$$;
+revoke all on function public.is_approved_driver(uuid) from public;
+grant execute on function public.is_approved_driver(uuid) to authenticated, anon;
+
+create or replace function public.driver_visible_to_rider(p_driver_id uuid)
+returns boolean
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select
+    p_driver_id is not null
+    and auth.uid() is not null
+    and (
+      exists (
+        select 1 from public.rides r
+        where r.driver_id = p_driver_id
+          and r.rider_id = auth.uid()
+          and r.status in ('accepted', 'driver_arrived', 'in_progress')
+      )
+      or exists (
+        select 1 from public.food_orders o
+        where o.driver_id = p_driver_id
+          and o.rider_id = auth.uid()
+          and o.status in ('accepted', 'preparing', 'ready', 'picked_up')
+      )
+    );
+$$;
+revoke all on function public.driver_visible_to_rider(uuid) from public;
+grant execute on function public.driver_visible_to_rider(uuid) to authenticated, anon;
+
+create policy drivers_read on public.drivers for select
   using (
     id = auth.uid()
     or public.is_staff()
-    or exists (
-      select 1 from public.rides r
-      where r.driver_id = drivers.id
-        and r.rider_id = auth.uid()
-        and r.status in ('accepted', 'driver_arrived', 'in_progress')
-    )
-    or exists (
-      select 1 from public.food_orders o
-      where o.driver_id = drivers.id
-        and o.rider_id = auth.uid()
-        and o.status in ('accepted', 'preparing', 'ready', 'picked_up')
-    )
+    or public.driver_visible_to_rider(id)
   );"""
 if old_drivers in blob:
     blob = blob.replace(old_drivers, new_drivers)

@@ -81,6 +81,22 @@ function mapAuthError(error: { message?: string; status?: number; code?: string 
   if (msg.includes('already') || msg.includes('registered') || error.status === 422) {
     return new Error('Số điện thoại này đã được đăng ký. Vui lòng đăng nhập.');
   }
+  if (
+    msg.includes('database error querying schema') ||
+    msg.includes('database error finding user')
+  ) {
+    return new Error(
+      'Hệ thống đang đồng bộ lại dữ liệu tài khoản. Vui lòng thử đăng nhập lại sau ít phút hoặc liên hệ hỗ trợ.',
+    );
+  }
+  if (msg.includes('invalid login credentials')) {
+    return new Error('Số điện thoại hoặc mật khẩu chưa chính xác.');
+  }
+  if (msg.includes('phone not confirmed')) {
+    return new Error(
+      'Số điện thoại chưa được xác minh. Vui lòng xác minh hoặc liên hệ hỗ trợ.',
+    );
+  }
   return new Error(error.message || 'Yêu cầu xác thực thất bại');
 }
 

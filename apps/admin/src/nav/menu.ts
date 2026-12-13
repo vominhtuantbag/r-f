@@ -8,7 +8,13 @@ export interface AdminNavItem {
   to: string;
   label: string;
   end?: boolean;
-  badgeKey?: 'ridesWaiting' | 'driversReview' | 'restaurantsReview' | 'withdrawals' | 'disputes';
+  badgeKey?:
+    | 'ridesWaiting'
+    | 'driversReview'
+    | 'restaurantsReview'
+    | 'withdrawals'
+    | 'disputes'
+    | 'membershipPending';
   action?: 'logout';
   children?: AdminNavChild[];
 }
@@ -58,6 +64,11 @@ export const ADMIN_NAV: AdminNavGroup[] = [
     items: [
       { to: '/food-orders', label: 'Đơn đồ ăn' },
       { to: '/restaurants', label: 'Quán ăn / Đối tác', badgeKey: 'restaurantsReview' },
+      {
+        to: '/partner-memberships',
+        label: 'Gói hội viên đối tác',
+        badgeKey: 'membershipPending',
+      },
       { to: '/categories', label: 'Danh mục món' },
       { to: '/food-regions', label: 'Khu vực giao đồ ăn' },
       { to: '/food-delivery', label: 'Hệ thống giao đồ ăn' },
@@ -72,7 +83,7 @@ export const ADMIN_NAV: AdminNavGroup[] = [
       { to: '/promos', label: 'Mã khuyến mãi' },
       { to: '/referrals', label: 'Giới thiệu bạn bè' },
       { to: '/campaigns', label: 'Chiến dịch thông báo' },
-      { to: '/subscriptions', label: 'Gói hội viên' },
+      { to: '/subscriptions', label: 'Gói hội viên Rider' },
     ],
   },
   {
@@ -348,16 +359,20 @@ export const PAGE_TITLES: Record<string, { title: string; subtitle: string }> = 
     title: 'Chỉnh sửa chiến dịch thông báo',
     subtitle: 'Cập nhật nội dung hoặc lịch trình gửi',
   },
+  '/partner-memberships': {
+    title: 'Gói hội viên đối tác',
+    subtitle: 'Duyệt đăng ký Cơ bản / Tiêu chuẩn / Cao cấp và cấp voucher',
+  },
   '/subscriptions': {
-    title: 'Gói hội viên',
-    subtitle: 'Gói ưu đãi theo tháng / năm',
+    title: 'Gói hội viên Rider',
+    subtitle: 'Gói ưu đãi theo tháng / năm cho khách',
   },
   '/subscriptions/add': {
-    title: 'Thêm gói hội viên',
+    title: 'Thêm gói hội viên Rider',
     subtitle: 'Giá, chu kỳ và ưu đãi giảm cước / giao đồ ăn',
   },
   '/subscriptions/edit': {
-    title: 'Chỉnh sửa gói hội viên',
+    title: 'Chỉnh sửa gói hội viên Rider',
     subtitle: 'Cập nhật giá, thị trường và tính năng',
   },
   '/earnings': {

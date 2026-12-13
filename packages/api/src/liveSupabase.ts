@@ -2,6 +2,7 @@ import {
   getSupabase,
   rpcCreateRide,
   rpcEstimateFare,
+  rpcSubmitRideRating,
   rpcTransitionRide,
 } from '@ridefood/supabase';
 import type {
@@ -17,12 +18,16 @@ import type {
   Restaurant,
   Ride,
   RideChatMessage,
+  RideRatingDirection,
   RideStop,
   VehicleType,
 } from '@ridefood/types';
 import { normalizeRideStatus } from '@ridefood/types';
 import { roundFareMinor } from '@ridefood/utils';
 import { ApiClientError } from './errors';
+
+const RIDE_ROW_SELECT =
+  'id, code, rider_id, driver_id, market_id, vehicle_type_id, status, pricing_mode, is_parcel, is_intercity, scheduled_at, distance_meters, duration_seconds, estimated_fare_minor, final_fare_minor, currency_code, currency_symbol, currency_decimal_places, payment_method, payment_status, cash_confirmed_at, promo_code_id, subscription_discount_minor, otp_required, otp_code, tracking_token, notes, rating, rider_rated_at, driver_rating, driver_rated_at, accepted_at, arrived_at, started_at, completed_at, cancelled_at, created_at, updated_at';
 
 function haversineMeters(
   a: { lat: number; lng: number },
@@ -61,9 +66,7 @@ function stopsDistanceDuration(stops: RideStop[]): {
 async function fetchRideWithStops(sb: any, rideId: string): Promise<Ride> {
   const { data: row, error } = await sb
     .from('rides')
-    .select(
-      'id, code, rider_id, driver_id, market_id, vehicle_type_id, status, pricing_mode, is_parcel, is_intercity, scheduled_at, distance_meters, duration_seconds, estimated_fare_minor, final_fare_minor, currency_code, currency_symbol, currency_decimal_places, payment_method, payment_status, cash_confirmed_at, promo_code_id, subscription_discount_minor, otp_required, otp_code, tracking_token, notes, rating, accepted_at, arrived_at, started_at, completed_at, cancelled_at, created_at, updated_at',
-    )
+    .select(RIDE_ROW_SELECT)
     .eq('id', rideId)
     .maybeSingle();
   if (error) {
@@ -204,6 +207,30 @@ function mapMarket(row: Record<string, unknown>): Market {
 }
 
 function mapRestaurant(row: Record<string, unknown>): Restaurant {
+  const tierRaw = String(row.partner_plan_tier ?? 'mac_dinh');
+  const tier =
+    tierRaw === 'vip_pro'
+      ? 'cao_cap'
+      : tierRaw === 'co_ban' || tierRaw === 'tieu_chuan' || tierRaw === 'cao_cap'
+        ? tierRaw
+        : 'mac_dinh';
+  const statusRaw = String(row.partner_plan_status ?? 'mac_dinh');
+  let status: NonNullable<Restaurant['partnerPlanStatus']> =
+    statusRaw === 'pending_approval' ||
+    statusRaw === 'active' ||
+    statusRaw === 'expired' ||
+    statusRaw === 'rejected' ||
+    statusRaw === 'mac_dinh'
+      ? (statusRaw as NonNullable<Restaurant['partnerPlanStatus']>)
+      : tier === 'mac_dinh'
+        ? 'mac_dinh'
+        : 'active';
+  const expiresAt = row.partner_plan_expires_at
+    ? Date.parse(String(row.partner_plan_expires_at))
+    : NaN;
+  if (status === 'active' && Number.isFinite(expiresAt) && expiresAt <= Date.now()) {
+    status = 'expired';
+  }
   return {
     id: String(row.id),
     marketId: String(row.market_id),
@@ -220,6 +247,8 @@ function mapRestaurant(row: Record<string, unknown>): Restaurant {
     currency: currencyFromRow(row),
     address: String(row.address ?? ''),
     point: parsePoint(row.location),
+    partnerPlanTier: tier,
+    partnerPlanStatus: status,
   };
 }
 
@@ -396,7 +425,7 @@ export async function handleLiveSupabaseRequest<T>(options: {
     let query = sb
       .from('restaurants')
       .select(
-        'id, market_id, zone_id, name, slug, description, cover_url, logo_url, rating_avg, rating_count, eta_minutes, is_open, is_approved, address, location, currency_code, currency_symbol, currency_decimal_places',
+        'id, market_id, zone_id, name, slug, description, cover_url, logo_url, rating_avg, rating_count, eta_minutes, is_open, is_approved, address, location, currency_code, currency_symbol, currency_decimal_places, partner_plan_tier, partner_plan_status, partner_plan_expires_at',
       )
       .eq('is_approved', true)
       .order('name', { ascending: true })
@@ -431,7 +460,7 @@ export async function handleLiveSupabaseRequest<T>(options: {
     const { data: row, error } = await sb
       .from('restaurants')
       .select(
-        'id, market_id, zone_id, name, slug, description, cover_url, logo_url, rating_avg, rating_count, eta_minutes, is_open, is_approved, address, location, currency_code, currency_symbol, currency_decimal_places',
+        'id, market_id, zone_id, name, slug, description, cover_url, logo_url, rating_avg, rating_count, eta_minutes, is_open, is_approved, address, location, currency_code, currency_symbol, currency_decimal_places, partner_plan_tier, partner_plan_status, partner_plan_expires_at',
       )
       .eq('id', id)
       .maybeSingle();
@@ -468,12 +497,100 @@ export async function handleLiveSupabaseRequest<T>(options: {
     return ok({ ...restaurant, menu, categories: cats }) as T;
   }
 
+  // GET /food/orders — Rider lịch sử Food & Giao + Driver queue
+  if (segments[0] === 'food' && segments[1] === 'orders' && !segments[2] && method === 'GET') {
+    const {
+      data: { user },
+    } = await sb.auth.getUser();
+    if (!user?.id) {
+      throw new ApiClientError({ message: 'Chưa đăng nhập', status: 401 }, 401);
+    }
+    const page = Math.max(1, Number(q.page ?? 1) || 1);
+    const perPage = Math.min(50, Math.max(1, Number(q.perPage ?? 30) || 30));
+
+    // Rider: đơn của mình. Driver: đơn đang gán / đã giao gần đây.
+    const roleRes = await sb.from('profiles').select('role').eq('id', user.id).maybeSingle();
+    const role = String((roleRes.data as { role?: string } | null)?.role ?? '');
+
+    let query = sb
+      .from('food_orders')
+      .select(
+        'id, code, rider_id, restaurant_id, driver_id, market_id, zone_id, status, subtotal_minor, delivery_fee_minor, discount_minor, total_minor, currency_code, currency_symbol, currency_decimal_places, payment_method, promo_code_id, subscription_free_delivery, merged_batch_id, delivery_address, delivery_location, notes, tracking_token, estimated_delivery_at, accepted_by, partner_accepted_at, driver_accepted_at, ready_at, cancel_available_at, auto_cancel_at, created_at, updated_at',
+      )
+      .order('created_at', { ascending: false })
+      .limit(perPage);
+
+    if (role === 'driver') {
+      query = query.eq('driver_id', user.id);
+    } else {
+      query = query.eq('rider_id', user.id);
+    }
+
+    const { data, error } = await query;
+    if (error) {
+      // Fallback columns nếu migration lifecycle chưa đủ cột
+      const fallback = await sb
+        .from('food_orders')
+        .select(
+          'id, code, rider_id, restaurant_id, driver_id, market_id, zone_id, status, subtotal_minor, delivery_fee_minor, discount_minor, total_minor, currency_code, currency_symbol, currency_decimal_places, payment_method, promo_code_id, subscription_free_delivery, merged_batch_id, delivery_address, delivery_location, notes, tracking_token, estimated_delivery_at, created_at, updated_at',
+        )
+        .eq(role === 'driver' ? 'driver_id' : 'rider_id', user.id)
+        .order('created_at', { ascending: false })
+        .limit(perPage);
+      if (fallback.error) {
+        throw new ApiClientError({ message: fallback.error.message, status: 500 }, 500);
+      }
+      const list = (fallback.data ?? []).map((row: Record<string, unknown>) =>
+        mapFoodOrder(row, []),
+      );
+      return { data: list, meta: pageMeta(list.length, page, perPage) } as T;
+    }
+
+    const list = (data ?? []).map((row: Record<string, unknown>) => mapFoodOrder(row, []));
+    return { data: list, meta: pageMeta(list.length, page, perPage) } as T;
+  }
+
+  // GET /food/orders/:id
+  if (
+    segments[0] === 'food' &&
+    segments[1] === 'orders' &&
+    segments[2] &&
+    !segments[3] &&
+    method === 'GET'
+  ) {
+    const {
+      data: { user },
+    } = await sb.auth.getUser();
+    if (!user?.id) {
+      throw new ApiClientError({ message: 'Chưa đăng nhập', status: 401 }, 401);
+    }
+    const orderId = segments[2];
+    const { data, error } = await sb
+      .from('food_orders')
+      .select(
+        'id, code, rider_id, restaurant_id, driver_id, market_id, zone_id, status, subtotal_minor, delivery_fee_minor, discount_minor, total_minor, currency_code, currency_symbol, currency_decimal_places, payment_method, promo_code_id, subscription_free_delivery, merged_batch_id, delivery_address, delivery_location, notes, tracking_token, estimated_delivery_at, accepted_by, created_at, updated_at',
+      )
+      .eq('id', orderId)
+      .maybeSingle();
+    if (error) {
+      throw new ApiClientError({ message: error.message, status: 500 }, 500);
+    }
+    if (!data) {
+      throw new ApiClientError({ message: 'Không tìm thấy đơn', status: 404 }, 404);
+    }
+    const row = data as Record<string, unknown>;
+    if (String(row.rider_id) !== user.id && String(row.driver_id ?? '') !== user.id) {
+      throw new ApiClientError({ message: 'Không có quyền xem đơn này', status: 403 }, 403);
+    }
+    return ok(mapFoodOrder(row, [])) as T;
+  }
+
   // GET /rides
   if (segments[0] === 'rides' && !segments[1] && method === 'GET') {
     const { data, error } = await sb
       .from('rides')
       .select(
-        'id, code, rider_id, driver_id, market_id, vehicle_type_id, status, pricing_mode, is_parcel, is_intercity, scheduled_at, distance_meters, duration_seconds, estimated_fare_minor, final_fare_minor, currency_code, currency_symbol, currency_decimal_places, payment_method, payment_status, cash_confirmed_at, promo_code_id, subscription_discount_minor, otp_required, otp_code, tracking_token, notes, rating, accepted_at, arrived_at, started_at, completed_at, cancelled_at, created_at, updated_at',
+        RIDE_ROW_SELECT,
       )
       .order('created_at', { ascending: false })
       .limit(50);
@@ -518,7 +635,7 @@ export async function handleLiveSupabaseRequest<T>(options: {
     const { data: row, error } = await sb
       .from('rides')
       .select(
-        'id, code, rider_id, driver_id, market_id, vehicle_type_id, status, pricing_mode, is_parcel, is_intercity, scheduled_at, distance_meters, duration_seconds, estimated_fare_minor, final_fare_minor, currency_code, currency_symbol, currency_decimal_places, payment_method, payment_status, cash_confirmed_at, promo_code_id, subscription_discount_minor, otp_required, otp_code, tracking_token, notes, rating, accepted_at, arrived_at, started_at, completed_at, cancelled_at, created_at, updated_at',
+        RIDE_ROW_SELECT,
       )
       .eq('id', segments[1])
       .maybeSingle();
@@ -1322,7 +1439,7 @@ export async function handleLiveSupabaseRequest<T>(options: {
     }) as T;
   }
 
-  // POST /rides/:id/rate — Rider đánh giá tài xế sau khi đã thanh toán / nhận tiền mặt
+  // POST /rides/:id/rate — đánh giá 2 chiều (rider_to_driver | driver_to_rider)
   if (
     segments[0] === 'rides' &&
     segments[1] &&
@@ -1343,76 +1460,50 @@ export async function handleLiveSupabaseRequest<T>(options: {
         400,
       );
     }
+    const rawDir = String(body.direction ?? 'rider_to_driver');
+    const direction: RideRatingDirection =
+      rawDir === 'driver_to_rider' ? 'driver_to_rider' : 'rider_to_driver';
     const note =
       typeof body.note === 'string' && body.note.trim()
-        ? body.note.trim().slice(0, 300)
+        ? body.note.trim().slice(0, 500)
         : null;
+    const tags = Array.isArray(body.tags)
+      ? (body.tags as unknown[])
+          .map((t) => String(t ?? '').trim())
+          .filter(Boolean)
+          .slice(0, 8)
+      : [];
 
-    const { data: row, error: rideErr } = await sb
-      .from('rides')
-      .select('id, rider_id, driver_id, status, payment_status, cash_confirmed_at, payment_method, rating')
-      .eq('id', segments[1])
-      .maybeSingle();
-    if (rideErr) {
-      throw new ApiClientError({ message: rideErr.message, status: 500 }, 500);
-    }
-    if (!row) {
-      throw new ApiClientError({ message: 'Không tìm thấy chuyến', status: 404 }, 404);
-    }
-    if (String(row.rider_id) !== user.id) {
-      throw new ApiClientError({ message: 'Không có quyền đánh giá chuyến này', status: 403 }, 403);
-    }
-    if (normalizeRideStatus(String(row.status)) !== 'completed') {
-      throw new ApiClientError(
-        { message: 'Chỉ đánh giá sau khi chuyến hoàn thành', status: 400 },
-        400,
+    try {
+      await rpcSubmitRideRating(
+        {
+          rideId: segments[1],
+          direction,
+          rating: Math.round(stars),
+          comment: note,
+          tags,
+        },
+        sb,
       );
-    }
-    const paymentMethod = String(row.payment_method ?? 'cash');
-    const paid =
-      String(row.payment_status ?? '') === 'paid' || Boolean(row.cash_confirmed_at);
-    if (paymentMethod === 'cash' && !paid) {
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : 'Không gửi được đánh giá';
+      const lower = msg.toLowerCase();
+      const status =
+        lower.includes('tiền mặt') || lower.includes('cash')
+          ? 409
+          : lower.includes('quyền')
+            ? 403
+            : lower.includes('không tìm thấy')
+              ? 404
+              : 400;
       throw new ApiClientError(
         {
-          message: 'Chờ tài xế xác nhận đã nhận tiền mặt trước khi đánh giá',
-          status: 409,
-          code: 'CASH_NOT_CONFIRMED',
+          message: msg,
+          status,
+          code: status === 409 ? 'CASH_NOT_CONFIRMED' : undefined,
         },
-        409,
+        status,
       );
-    }
-
-    const { error: updErr } = await sb
-      .from('rides')
-      .update({
-        rating: Math.round(stars),
-        notes: note,
-        updated_at: new Date().toISOString(),
-      })
-      .eq('id', segments[1]);
-    if (updErr) {
-      throw new ApiClientError({ message: updErr.message, status: 500 }, 500);
-    }
-
-    const driverId = row.driver_id ? String(row.driver_id) : null;
-    if (driverId) {
-      const { data: drv } = await sb
-        .from('drivers')
-        .select('rating_avg, rating_count')
-        .eq('id', driverId)
-        .maybeSingle();
-      const prevCount = Number(drv?.rating_count ?? 0);
-      const prevAvg = Number(drv?.rating_avg ?? 5);
-      const nextCount = prevCount + 1;
-      const nextAvg = (prevAvg * prevCount + stars) / nextCount;
-      await sb
-        .from('drivers')
-        .update({
-          rating_avg: Math.round(nextAvg * 100) / 100,
-          rating_count: nextCount,
-          updated_at: new Date().toISOString(),
-        })
-        .eq('id', driverId);
     }
 
     const ride = await fetchRideWithStops(sb, segments[1]);
@@ -1634,6 +1725,9 @@ function mapRide(row: Record<string, unknown>, stops: RideStop[]): Ride {
     otpRequired: Boolean(row.otp_required),
     trackingToken: String(row.tracking_token ?? ''),
     rating: row.rating == null ? null : Number(row.rating),
+    riderRatedAt: (row.rider_rated_at as string | null) ?? null,
+    driverRating: row.driver_rating == null ? null : Number(row.driver_rating),
+    driverRatedAt: (row.driver_rated_at as string | null) ?? null,
     notes: (row.notes as string | null) ?? null,
     acceptedAt: (row.accepted_at as string | null) ?? null,
     arrivedAt: (row.arrived_at as string | null) ?? null,
@@ -1670,6 +1764,15 @@ function mapFoodOrder(row: Record<string, unknown>, items: FoodOrderItem[]): Foo
     notes: (row.notes as string | null) ?? null,
     trackingToken: String(row.tracking_token ?? ''),
     estimatedDeliveryAt: (row.estimated_delivery_at as string | null) ?? null,
+    acceptedBy:
+      row.accepted_by === 'driver' || row.accepted_by === 'partner'
+        ? row.accepted_by
+        : null,
+    partnerAcceptedAt: (row.partner_accepted_at as string | null) ?? null,
+    driverAcceptedAt: (row.driver_accepted_at as string | null) ?? null,
+    readyAt: (row.ready_at as string | null) ?? null,
+    cancelAvailableAt: (row.cancel_available_at as string | null) ?? null,
+    autoCancelAt: (row.auto_cancel_at as string | null) ?? null,
     createdAt: String(row.created_at ?? new Date().toISOString()),
     updatedAt: String(row.updated_at ?? new Date().toISOString()),
   };
@@ -1836,7 +1939,7 @@ async function loadDriverOnboarding(
   const requiredDocKeys = config.documents.map((d) => d.key);
   const requiredVehicleKeys = config.vehicleFields.map((f) => f.key);
 
-  const { data: drv } = await sb
+  const { data: drv, error: drvError } = await sb
     .from('drivers')
     .select(
       'verification_status, documents_submitted_at, vehicle_submitted_at, service_kind, vehicle_make_model, vehicle_plate, vehicle_color, vehicle_photo_path, vehicle_answers, is_online',
@@ -1844,10 +1947,25 @@ async function loadDriverOnboarding(
     .eq('id', driverId)
     .maybeSingle();
 
-  const { data: docs } = await sb
+  // Không map lỗi RLS/mạng thành «chưa nộp hồ sơ» (tránh ép Cập nhật hồ sơ giả)
+  if (drvError) {
+    throw new ApiClientError(
+      { message: drvError.message || 'Không tải được hồ sơ tài xế', status: 500 },
+      500,
+    );
+  }
+
+  const { data: docs, error: docsError } = await sb
     .from('driver_documents')
     .select('doc_type')
     .eq('driver_id', driverId);
+
+  if (docsError) {
+    throw new ApiClientError(
+      { message: docsError.message || 'Không tải được giấy tờ tài xế', status: 500 },
+      500,
+    );
+  }
 
   const have = new Set((docs ?? []).map((d) => String((d as { doc_type: string }).doc_type)));
   const documentsComplete =

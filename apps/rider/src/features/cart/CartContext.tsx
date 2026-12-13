@@ -6,16 +6,25 @@ export interface CartLine {
   restaurantName: string;
   menuItemId: string;
   name: string;
+  imageUrl?: string | null;
   quantity: number;
   unitPriceMinor: number;
   addonNames: string[];
   notes?: string | null;
 }
 
+export interface PendingStoreVoucher {
+  restaurantId: string;
+  code: string;
+  userVoucherId: string;
+}
+
 interface CartContextValue {
   lines: CartLine[];
   itemCount: number;
   subtotalMinor: number;
+  pendingVoucher: PendingStoreVoucher | null;
+  setPendingVoucher: (voucher: PendingStoreVoucher | null) => void;
   addLine: (line: Omit<CartLine, 'id'> & { id?: string }) => void;
   setQuantity: (id: string, quantity: number) => void;
   clear: () => void;
@@ -25,6 +34,7 @@ const CartContext = createContext<CartContextValue | null>(null);
 
 export function CartProvider({ children }: { children: React.ReactNode }) {
   const [lines, setLines] = useState<CartLine[]>([]);
+  const [pendingVoucher, setPendingVoucher] = useState<PendingStoreVoucher | null>(null);
 
   const addLine = useCallback((line: Omit<CartLine, 'id'> & { id?: string }) => {
     setLines((prev) => {
@@ -62,8 +72,17 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
   const value = useMemo<CartContextValue>(() => {
     const subtotalMinor = lines.reduce((s, l) => s + l.unitPriceMinor * l.quantity, 0);
     const itemCount = lines.reduce((s, l) => s + l.quantity, 0);
-    return { lines, itemCount, subtotalMinor, addLine, setQuantity, clear };
-  }, [addLine, clear, lines, setQuantity]);
+    return {
+      lines,
+      itemCount,
+      subtotalMinor,
+      pendingVoucher,
+      setPendingVoucher,
+      addLine,
+      setQuantity,
+      clear,
+    };
+  }, [addLine, clear, lines, pendingVoucher, setQuantity]);
 
   return <CartContext.Provider value={value}>{children}</CartContext.Provider>;
 }

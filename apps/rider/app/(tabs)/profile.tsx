@@ -98,6 +98,13 @@ export default function ProfileScreen() {
         onPress: () => router.push('/(tabs)/profile'),
       },
       {
+        key: 'vouchers',
+        title: 'Ví Voucher',
+        subtitle: 'Ưu đãi của tôi · nhập mã',
+        icon: 'pricetag-outline',
+        onPress: () => router.push('/vouchers'),
+      },
+      {
         key: 'rewards',
         title: 'Điểm thưởng',
         subtitle: 'Tích điểm & vòng quay may mắn',

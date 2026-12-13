@@ -53,10 +53,12 @@ export {
 
 export {
   provisionDriverAccount,
+  provisionPartnerAccount,
   provisionRiderAccount,
   provisionStaffAccount,
   type ProvisionDriverInput,
   type ProvisionDriverResult,
+  type ProvisionPartnerInput,
   type ProvisionRiderInput,
   type ProvisionRiderResult,
   type ProvisionStaffInput,

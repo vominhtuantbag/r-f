@@ -40,6 +40,7 @@ export function AdminShell() {
     restaurantsReview: 0,
     withdrawals: 0,
     disputes: 0,
+    membershipPending: 0,
   });
   const meta = resolvePageMeta(pathname);
 

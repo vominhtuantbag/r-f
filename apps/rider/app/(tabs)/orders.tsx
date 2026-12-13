@@ -1,4 +1,5 @@
-import React, { useCallback, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { useFocusEffect } from '@react-navigation/native';
 import {
   FlatList,
   Platform,
@@ -40,11 +41,12 @@ function statusLabel(status: string): string {
     in_progress: 'Đang chạy',
     completed: 'Hoàn thành',
     cancelled: 'Đã huỷ',
-    pending: 'Chờ quán',
-    preparing: 'Đang làm',
-    ready: 'Sẵn sàng',
-    picked_up: 'Đã lấy',
-    delivered: 'Đã giao',
+    pending: 'Chờ nhận đơn',
+    preparing: 'Quán đang chuẩn bị',
+    ready: 'Đã xong món · Chờ tài xế giao',
+    picked_up: 'Tài xế đang giao',
+    delivered: 'Hoàn thành',
+    refunded: 'Đã hoàn tiền',
   };
   return map[status] ?? status;
 }
@@ -81,6 +83,16 @@ export default function OrdersScreen() {
       setLoading(false);
     }
   }, [api.food, api.rides, isAuthenticated]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  useFocusEffect(
+    useCallback(() => {
+      void load();
+    }, [load]),
+  );
 
   const filteredRides = useMemo(() => {
     if (rideFilter === 'active') {

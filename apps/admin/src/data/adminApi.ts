@@ -419,12 +419,39 @@ export async function loadMerchants(): Promise<AdminMerchantRow[]> {
   const supabase = getSupabase();
   const { data, error } = await supabase
     .from('restaurants')
-    .select('id, name, address, is_open, is_approved, rating_avg')
+    .select('id, owner_id, name, address, is_open, is_approved, rating_avg')
     .order('name', { ascending: true })
     .limit(200);
   if (error) throw error;
 
-  const ids = (data ?? []).map((r) => r.id as string);
+  // Lọc bỏ các quán thuộc tài khoản đối tác đã xóa / vô hiệu hóa (profiles.is_active = false)
+  const rawRows = (data ?? []) as Array<{
+    id: string;
+    owner_id: string | null;
+    name: string;
+    address: string | null;
+    is_open: boolean | null;
+    is_approved: boolean | null;
+    rating_avg: number | null;
+  }>;
+  const ownerIds = Array.from(
+    new Set(rawRows.map((r) => r.owner_id).filter((v): v is string => Boolean(v))),
+  );
+  const inactiveOwners = new Set<string>();
+  if (ownerIds.length > 0) {
+    const { data: profs } = await (supabase as any)
+      .from('profiles')
+      .select('id, is_active')
+      .in('id', ownerIds);
+    for (const p of (profs ?? []) as Array<{ id: string; is_active: boolean | null }>) {
+      if (p.is_active === false) inactiveOwners.add(p.id);
+    }
+  }
+  const activeRows = rawRows.filter(
+    (r) => !r.owner_id || !inactiveOwners.has(r.owner_id),
+  );
+
+  const ids = activeRows.map((r) => r.id);
   const { data: items } = await supabase
     .from('menu_items')
     .select('id, restaurant_id')
@@ -435,14 +462,14 @@ export async function loadMerchants(): Promise<AdminMerchantRow[]> {
     counts.set(rid, (counts.get(rid) ?? 0) + 1);
   }
 
-  return (data ?? []).map((r) => ({
-    id: r.id as string,
+  return activeRows.map((r) => ({
+    id: r.id,
     name: String(r.name),
     address: String(r.address ?? ''),
     isOpen: Boolean(r.is_open),
     isApproved: Boolean(r.is_approved),
     ratingAvg: Number(r.rating_avg ?? 0),
-    menuCount: counts.get(r.id as string) ?? 0,
+    menuCount: counts.get(r.id) ?? 0,
   }));
 }
 

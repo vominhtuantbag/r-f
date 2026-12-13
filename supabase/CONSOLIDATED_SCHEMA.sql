@@ -1633,24 +1633,58 @@ create policy levels_public on public.gamification_levels for select using (true
 drop policy if exists badges_public on public.gamification_badges;
 create policy badges_public on public.gamification_badges for select using (is_active);
 
--- Drivers
+-- Drivers (cross-table visibility via SECURITY DEFINER — avoids RLS recursion
+-- with food_orders_select / rides_select)
+create or replace function public.is_approved_driver(p_uid uuid default auth.uid())
+returns boolean
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select exists (
+    select 1 from public.drivers d
+    where d.id = p_uid
+      and d.verification_status = 'approved'
+  );
+$$;
+revoke all on function public.is_approved_driver(uuid) from public;
+grant execute on function public.is_approved_driver(uuid) to authenticated, anon;
+
+create or replace function public.driver_visible_to_rider(p_driver_id uuid)
+returns boolean
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select
+    p_driver_id is not null
+    and auth.uid() is not null
+    and (
+      exists (
+        select 1 from public.rides r
+        where r.driver_id = p_driver_id
+          and r.rider_id = auth.uid()
+          and r.status in ('accepted', 'driver_arrived', 'in_progress')
+      )
+      or exists (
+        select 1 from public.food_orders o
+        where o.driver_id = p_driver_id
+          and o.rider_id = auth.uid()
+          and o.status in ('accepted', 'preparing', 'ready', 'picked_up')
+      )
+    );
+$$;
+revoke all on function public.driver_visible_to_rider(uuid) from public;
+grant execute on function public.driver_visible_to_rider(uuid) to authenticated, anon;
+
 drop policy if exists drivers_read on public.drivers;
 create policy drivers_read on public.drivers for select
   using (
     id = auth.uid()
     or public.is_staff()
-    or exists (
-      select 1 from public.rides r
-      where r.driver_id = drivers.id
-        and r.rider_id = auth.uid()
-        and r.status in ('accepted', 'driver_arrived', 'in_progress')
-    )
-    or exists (
-      select 1 from public.food_orders o
-      where o.driver_id = drivers.id
-        and o.rider_id = auth.uid()
-        and o.status in ('accepted', 'preparing', 'ready', 'picked_up')
-    )
+    or public.driver_visible_to_rider(id)
   );
 drop policy if exists drivers_update_self on public.drivers;
 create policy drivers_update_self on public.drivers for update
@@ -1723,6 +1757,14 @@ create policy food_orders_select on public.food_orders for select using (
   or driver_id = auth.uid()
   or public.is_staff()
   or exists (select 1 from public.restaurants r where r.id = restaurant_id and r.owner_id = auth.uid())
+  or (
+    driver_id is null
+    and status in (
+      'pending'::public.food_order_status,
+      'ready'::public.food_order_status
+    )
+    and public.is_approved_driver(auth.uid())
+  )
 );
 drop policy if exists food_orders_insert on public.food_orders;
 create policy food_orders_insert on public.food_orders for insert with check (rider_id = auth.uid());

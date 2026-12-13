@@ -68,7 +68,7 @@ export interface ActiveRideSessionValue {
   /** Điều hướng idempotent theo status hiện tại. */
   ensureRoute: (ride?: Ride | null) => void;
   cancelActiveRide: (reason: string) => Promise<void>;
-  rateActiveRide: (stars: number) => Promise<void>;
+  rateActiveRide: (stars: number, note?: string) => Promise<void>;
   refreshDriver: () => Promise<void>;
 }
 
@@ -219,7 +219,10 @@ export function ActiveRideSessionProvider({
         isRecoverableActiveRide(normalized, { searchTimeoutMs: GOXE.searchTimeoutMs })
       ) {
         void persistId(normalized.id);
-      } else if (status === 'completed' && normalized.rating != null) {
+      } else if (
+        status === 'completed' &&
+        (normalized.rating != null || normalized.riderRatedAt)
+      ) {
         void persistId(null);
       } else if (isLiveRideStatus(status)) {
         // searching quá cửa sổ client vẫn giữ id đến khi RPC cancel xong
@@ -230,7 +233,10 @@ export function ActiveRideSessionProvider({
         void refreshDriver(normalized.id);
       }
 
-      if (status === 'completed' && normalized.rating != null) {
+      if (
+        status === 'completed' &&
+        (normalized.rating != null || normalized.riderRatedAt)
+      ) {
         wipeLocal();
         return;
       }
@@ -512,10 +518,14 @@ export function ActiveRideSessionProvider({
   );
 
   const rateActiveRide = useCallback(
-    async (stars: number) => {
+    async (stars: number, note?: string) => {
       const current = rideRef.current;
       if (!current) return;
-      const res = await api.rides.rate(current.id, { stars });
+      const res = await api.rides.rate(current.id, {
+        stars,
+        note,
+        direction: 'rider_to_driver',
+      });
       applyRide(res.data);
       wipeLocal();
     },

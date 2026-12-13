@@ -19,7 +19,7 @@ export function createEmptyFoodMenuData(
     notificationCount: 0,
     banners: [],
     categories: [{ id: 'all', label: 'Tất cả', imageUrl: null, emoji: '🍽️' }],
-    suggestions: { id: 'suggestions', title: 'Gợi ý hôm nay', dishes: [] },
+    suggestions: { id: 'suggestions', title: 'Gợi ý món hôm nay', dishes: [] },
     popular: { id: 'popular', title: 'Món phổ biến', dishes: [] },
     deals: { id: 'deals', title: 'Ưu đãi hôm nay', dishes: [] },
     merchants: [],

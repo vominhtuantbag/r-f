@@ -43,7 +43,7 @@ export default function DeliveryQueueScreen() {
   return (
     <View style={[styles.root, { paddingTop: insets.top + 8 }]}>
       <Text style={styles.title}>Hàng đợi giao đồ ăn</Text>
-      <Text style={styles.sub}>Merged batches + đơn lẻ (mock VN data)</Text>
+      <Text style={styles.sub}>Đơn đang giao và batch gộp</Text>
 
       {loading ? (
         <ActivityIndicator color={theme.colors.primary} style={{ marginTop: 32 }} />
@@ -55,12 +55,21 @@ export default function DeliveryQueueScreen() {
           ListHeaderComponent={
             <View style={{ gap: 12, marginBottom: 8 }}>
               {orders
-                .filter((o) => !o.mergedBatchId && ['ready', 'preparing', 'accepted'].includes(o.status))
+                .filter(
+                  (o) =>
+                    !o.mergedBatchId &&
+                    ['ready', 'preparing', 'accepted', 'picked_up'].includes(o.status),
+                )
                 .map((o) => (
                   <View key={o.id} style={styles.card}>
                     <Text style={styles.code}>{o.code}</Text>
                     <Text style={styles.meta}>
-                      {o.status} · {formatMoney(o.totalMinor, { currency: o.currency, locale: 'vi' })}
+                      {o.status === 'picked_up'
+                        ? 'Đang giao hàng'
+                        : o.status === 'ready'
+                          ? 'Đã xong món · Chờ lấy'
+                          : o.status}{' '}
+                      · {formatMoney(o.totalMinor, { currency: o.currency, locale: 'vi' })}
                     </Text>
                     <Text style={styles.addr}>{o.deliveryAddress}</Text>
                   </View>

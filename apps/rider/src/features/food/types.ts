@@ -43,6 +43,9 @@ export interface FoodMerchantCard {
   isOpen: boolean;
   isHot?: boolean;
   categoryIds: string[];
+  /** 1 = Cao cấp, 2 = Tiêu chuẩn, 3 = Cơ bản, 99 = Mặc định */
+  membershipRank?: number;
+  membershipTier?: string | null;
 }
 
 export interface FoodDishSection {

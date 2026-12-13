@@ -8,7 +8,17 @@ import {
   View,
 } from 'react-native';
 import { useRouter, type Href } from 'expo-router';
-import { ensureSupabaseSession, getSupabase, subscribeRidesFeed } from '@ridefood/supabase';
+import {
+  ensureSupabaseSession,
+  getSupabase,
+  rpcDriverClaimFoodOrder,
+  rpcDriverCompleteFoodOrder,
+  rpcDriverPickupFoodOrder,
+  rpcListClaimableFoodOrders,
+  rpcListMyActiveFoodOrders,
+  subscribeFoodOrdersFeed,
+  subscribeRidesFeed,
+} from '@ridefood/supabase';
 import { OtpModal } from '@ridefood/ui';
 import type { Ride } from '@ridefood/types';
 import { ApiClientError } from '@ridefood/api';
@@ -25,7 +35,11 @@ import {
 } from '../../src/features/home';
 import { mapRideToIncoming } from '../../src/features/home/mapRideToIncoming';
 import { useDriverMapLocation } from '../../src/features/home/useDriverMapLocation';
-import type { IncomingFoodOrder } from '../../src/features/home/incomingTypes';
+import type {
+  ActiveFoodDelivery,
+  IncomingFoodOrder,
+} from '../../src/features/home/incomingTypes';
+import { ActiveFoodDeliveryCard } from '../../src/features/home/components/ActiveFoodDeliveryCard';
 import { ActiveTripOverlay } from '../../src/features/trip/ActiveTripOverlay';
 import {
   clearActiveTripSession,
@@ -40,7 +54,7 @@ import { useBlockLeaveActiveRide } from '../../src/features/trip/hooks/useBlockL
 import { phaseForDriverRecovery } from '../../src/features/trip/lib/activeDriverRideSession';
 import { useApi, useAuth } from '../../src/providers/AppProviders';
 import { BRAND } from '../../src/theme/brand';
-import { notifyIncomingRide } from '../../src/lib/rideAlerts';
+import { notifyIncomingFoodOrder, notifyIncomingRide } from '../../src/lib/rideAlerts';
 import {
   dropoffAddress,
   isActiveTrip,
@@ -103,6 +117,9 @@ export default function DriverDashboard() {
   const [stats, setStats] = useState<DriverHomeStats>(EMPTY_STATS);
   const [declinedIds, setDeclinedIds] = useState<Set<string>>(() => new Set());
   const [foodItems, setFoodItems] = useState<IncomingFoodOrder[]>([]);
+  const [activeFoodDeliveries, setActiveFoodDeliveries] = useState<ActiveFoodDelivery[]>(
+    [],
+  );
   const [overlayTrip, setOverlayTrip] = useState<ActiveTripData | null>(null);
   const [overlayPhase, setOverlayPhase] =
     useState<ActiveTripPhase>('ARRIVING_PICKUP');
@@ -147,6 +164,8 @@ export default function DriverDashboard() {
   const load = useCallback(async (opts?: { silent?: boolean }) => {
     if (!canGoOnline) {
       setRides([]);
+      setFoodItems([]);
+      setActiveFoodDeliveries([]);
       setLoading(false);
       setBusyId(null);
       return;
@@ -190,12 +209,65 @@ export default function DriverDashboard() {
         tripCount:
           completedToday.length > 0 ? completedToday.length : prev.tripCount,
       }));
+
+      // Đơn đồ ăn claimable + đơn đang giao của tôi
+      try {
+        await ensureSupabaseSession(tokens);
+        const [foodFeed, mine] = await Promise.all([
+          rpcListClaimableFoodOrders(20),
+          rpcListMyActiveFoodOrders(10),
+        ]);
+        if (foodFeed.eligible) {
+          const mapped: IncomingFoodOrder[] = (foodFeed.orders ?? []).map((raw) => {
+            const o = raw as Record<string, unknown>;
+            return {
+              id: String(o.id ?? ''),
+              kind: 'food' as const,
+              restaurantName: String(o.restaurant_name ?? 'Quán ăn'),
+              rating: Number(o.restaurant_rating ?? 5) || 5,
+              distanceKm: 0,
+              etaMinutes: Number(o.restaurant_eta ?? 25) || 25,
+              payoutMinor: Math.round(Number(o.delivery_fee_minor ?? 15_000) * 0.8),
+              itemCount: Number(o.item_count ?? 1) || 1,
+              orderCode: String(o.code ?? ''),
+              pickupLabel: String(o.restaurant_address ?? o.restaurant_name ?? 'Lấy tại quán'),
+              dropoffAddress: String(o.delivery_address ?? 'Điểm giao'),
+              createdAt: o.created_at != null ? String(o.created_at) : undefined,
+              status: o.status != null ? String(o.status) : undefined,
+            };
+          }).filter((x) => x.id);
+          setFoodItems(mapped);
+        } else {
+          setFoodItems([]);
+        }
+        const activeMapped: ActiveFoodDelivery[] = (mine.orders ?? [])
+          .map((raw) => {
+            const o = raw as Record<string, unknown>;
+            return {
+              id: String(o.id ?? ''),
+              orderCode: String(o.code ?? ''),
+              status: String(o.status ?? ''),
+              restaurantName: String(o.restaurant_name ?? 'Quán ăn'),
+              pickupLabel: String(o.restaurant_address ?? o.restaurant_name ?? 'Lấy tại quán'),
+              dropoffAddress: String(o.delivery_address ?? 'Điểm giao'),
+              itemCount: Number(o.item_count ?? 1) || 1,
+              payoutMinor: Math.round(Number(o.delivery_fee_minor ?? 15_000) * 0.8),
+            };
+          })
+          .filter((x) => x.id);
+        setActiveFoodDeliveries(activeMapped);
+        if (activeMapped.length > 0) {
+          setActiveService('food');
+        }
+      } catch {
+        // Giữ danh sách cũ nếu RPC chưa sẵn sàng
+      }
     } catch {
       /* giữ list cũ — luôn tắt spinner ở finally */
     } finally {
       if (!opts?.silent) setLoading(false);
     }
-  }, [api.rides, canGoOnline, driverId]);
+  }, [api.rides, canGoOnline, driverId, tokens]);
 
   useEffect(() => {
     void load();
@@ -230,7 +302,7 @@ export default function DriverDashboard() {
   useEffect(() => {
     if (!online || !canGoOnline) return;
 
-    const maybeNotify = (row: {
+    const maybeNotifyRide = (row: {
       id?: string;
       code?: string;
       status?: string;
@@ -253,12 +325,37 @@ export default function DriverDashboard() {
         isParcel: Boolean(row.is_parcel),
         assigned: isAssignedToMe,
       });
-      void load();
+      void load({ silent: true });
     };
 
-    const sub = subscribeRidesFeed(({ eventType, row }) => {
+    const maybeNotifyFood = (row: {
+      id?: string;
+      code?: string;
+      status?: string;
+      driver_id?: string | null;
+      restaurant_id?: string | null;
+    }) => {
+      const id = row.id;
+      if (!id) return;
+      const claimable =
+        row.driver_id == null &&
+        (row.status === 'pending' || row.status === 'ready');
+      // Luôn refresh feed (kể cả đơn đã gán cho tôi khi quán Đã xong)
+      void load({ silent: true });
+      if (!claimable) return;
+      // Cho phép báo lại khi chuyển pending → ready (phase key riêng)
+      const phaseKey = `food:${row.status}:${id}`;
+      if (notifiedIds.current.has(phaseKey)) return;
+      notifiedIds.current.add(phaseKey);
+      setActiveService('food');
+      notifyIncomingFoodOrder({
+        code: row.code ?? id.slice(0, 8),
+      });
+    };
+
+    const ridesSub = subscribeRidesFeed(({ eventType, row }) => {
       if (eventType !== 'INSERT' && eventType !== 'UPDATE') return;
-      maybeNotify(
+      maybeNotifyRide(
         row as {
           id?: string;
           code?: string;
@@ -267,6 +364,18 @@ export default function DriverDashboard() {
           is_parcel?: boolean | null;
         },
       );
+    });
+
+    // Realtime food_orders — cùng kênh Partner dùng; RLS claimable đã mở cho tài xế duyệt
+    const foodSub = subscribeFoodOrdersFeed(({ eventType, row }) => {
+      if (eventType !== 'INSERT' && eventType !== 'UPDATE') return;
+      maybeNotifyFood({
+        id: row.id,
+        code: row.code,
+        status: row.status,
+        driver_id: row.driver_id,
+        restaurant_id: row.restaurant_id,
+      });
     });
 
     const poll = setInterval(() => {
@@ -297,14 +406,91 @@ export default function DriverDashboard() {
         } catch {
           // keep polling
         }
+
+        // Làm mới claimable + đơn đang giao; báo Nhận đơn (ready luôn báo 1 lần)
+        try {
+          await ensureSupabaseSession(tokens);
+          const [foodFeed, mine] = await Promise.all([
+            rpcListClaimableFoodOrders(20),
+            rpcListMyActiveFoodOrders(10),
+          ]);
+          if (!foodFeed.eligible) {
+            setFoodItems([]);
+          } else {
+            const mapped: IncomingFoodOrder[] = (foodFeed.orders ?? [])
+              .map((raw) => {
+                const o = raw as Record<string, unknown>;
+                return {
+                  id: String(o.id ?? ''),
+                  kind: 'food' as const,
+                  restaurantName: String(o.restaurant_name ?? 'Quán ăn'),
+                  rating: Number(o.restaurant_rating ?? 5) || 5,
+                  distanceKm: 0,
+                  etaMinutes: Number(o.restaurant_eta ?? 25) || 25,
+                  payoutMinor: Math.round(Number(o.delivery_fee_minor ?? 15_000) * 0.8),
+                  itemCount: Number(o.item_count ?? 1) || 1,
+                  orderCode: String(o.code ?? ''),
+                  pickupLabel: String(
+                    o.restaurant_address ?? o.restaurant_name ?? 'Lấy tại quán',
+                  ),
+                  dropoffAddress: String(o.delivery_address ?? 'Điểm giao'),
+                  createdAt: o.created_at != null ? String(o.created_at) : undefined,
+                  status: o.status != null ? String(o.status) : undefined,
+                };
+              })
+              .filter((x) => x.id);
+            setFoodItems(mapped);
+
+            for (const item of mapped) {
+              const phase = item.status === 'ready' ? 'ready' : 'pending';
+              const phaseKey = `food:${phase}:${item.id}`;
+              if (notifiedIds.current.has(phaseKey)) continue;
+              if (phase === 'pending') {
+                const created = item.createdAt ? Date.parse(item.createdAt) : NaN;
+                if (Number.isFinite(created) && Date.now() - created > 120_000) {
+                  notifiedIds.current.add(phaseKey);
+                  continue;
+                }
+              }
+              notifiedIds.current.add(phaseKey);
+              setActiveService('food');
+              notifyIncomingFoodOrder({
+                code: item.orderCode || item.id.slice(0, 8),
+                restaurantName: item.restaurantName,
+              });
+            }
+          }
+
+          const activeMapped: ActiveFoodDelivery[] = (mine.orders ?? [])
+            .map((raw) => {
+              const o = raw as Record<string, unknown>;
+              return {
+                id: String(o.id ?? ''),
+                orderCode: String(o.code ?? ''),
+                status: String(o.status ?? ''),
+                restaurantName: String(o.restaurant_name ?? 'Quán ăn'),
+                pickupLabel: String(
+                  o.restaurant_address ?? o.restaurant_name ?? 'Lấy tại quán',
+                ),
+                dropoffAddress: String(o.delivery_address ?? 'Điểm giao'),
+                itemCount: Number(o.item_count ?? 1) || 1,
+                payoutMinor: Math.round(Number(o.delivery_fee_minor ?? 15_000) * 0.8),
+              };
+            })
+            .filter((x) => x.id);
+          setActiveFoodDeliveries(activeMapped);
+        } catch {
+          // keep polling
+        }
       })();
     }, 8_000);
 
     return () => {
-      void sub.unsubscribe();
+      void ridesSub.unsubscribe();
+      void foodSub.unsubscribe();
       clearInterval(poll);
     };
-  }, [online, load, driverId, api.rides, canGoOnline]);
+  }, [online, load, driverId, api.rides, canGoOnline, tokens]);
 
   const toggleOnline = async (value: boolean) => {
     if (onlineBusy) return;
@@ -449,9 +635,33 @@ export default function DriverDashboard() {
       setBusyId(item.id);
       try {
         if (isFoodOrder(item)) {
-          setFoodItems((prev) => prev.filter((x) => x.id !== item.id));
-          setDeclinedIds((prev) => new Set(prev).add(item.id));
-          notifyDriver('Đã nhận đơn', `Bạn đã nhận đơn ${item.orderCode}.`);
+          try {
+            const claim = await rpcDriverClaimFoodOrder(item.id);
+            if (!claim.ok) {
+              const msg =
+                claim.code === 'already_taken'
+                  ? 'Đơn đã được tài xế khác nhận'
+                  : claim.message || 'Không nhận được đơn.';
+              notifyDriver('Không nhận được đơn', msg);
+              setFoodItems((prev) => prev.filter((x) => x.id !== item.id));
+              setDeclinedIds((prev) => new Set(prev).add(item.id));
+              void load({ silent: true });
+              return;
+            }
+            setFoodItems((prev) => prev.filter((x) => x.id !== item.id));
+            setActiveService('food');
+            notifyDriver(
+              'Đã nhận đơn',
+              `Bạn đã nhận đơn ${item.orderCode}. Lấy món tại quán rồi bấm Đã lấy món.`,
+            );
+            void load({ silent: true });
+          } catch (e) {
+            notifyDriver(
+              'Không nhận được đơn',
+              e instanceof Error ? e.message : 'Đơn đã được tài xế khác nhận',
+            );
+            void load({ silent: true });
+          }
           return;
         }
 
@@ -562,36 +772,92 @@ export default function DriverDashboard() {
     [api.rides, commitAcceptedRide, driverId, load, tokens],
   );
 
-  const activeTripSlot =
-    !locked && activeTrip ? (
-      <View style={styles.activeCard}>
-        <Text style={styles.activeTitle}>Chuyến đang chạy · {activeTrip.code}</Text>
-        <Text style={styles.activeMeta}>
-          {pickupAddress(activeTrip)} → {dropoffAddress(activeTrip)}
-        </Text>
-        {nextTransitionAction(activeTrip) ? (
+  const onFoodPickup = useCallback(
+    async (orderId: string) => {
+      setBusyId(orderId);
+      try {
+        await ensureSupabaseSession(tokens);
+        const res = await rpcDriverPickupFoodOrder(orderId);
+        if (!res.ok) {
+          notifyDriver('Không lấy được món', res.message || 'Thử lại sau.');
+        } else {
+          notifyDriver('Đã lấy món', 'Hãy giao đến khách rồi bấm Hoàn thành.');
+        }
+        void load({ silent: true });
+      } catch (e) {
+        notifyDriver('Lỗi', errorMessage(e, 'Không đánh dấu Đã lấy món được.'));
+      } finally {
+        setBusyId(null);
+      }
+    },
+    [load, tokens],
+  );
+
+  const onFoodComplete = useCallback(
+    async (orderId: string, code: string) => {
+      setBusyId(orderId);
+      try {
+        await ensureSupabaseSession(tokens);
+        const res = await rpcDriverCompleteFoodOrder(orderId);
+        if (!res.ok) {
+          notifyDriver('Chưa hoàn thành', res.message || 'Thử lại sau.');
+        } else {
+          notifyDriver('Hoàn thành', `Đơn ${code} đã giao thành công.`);
+          setActiveFoodDeliveries((prev) => prev.filter((x) => x.id !== orderId));
+        }
+        void load({ silent: true });
+      } catch (e) {
+        notifyDriver('Lỗi', errorMessage(e, 'Không hoàn thành đơn được.'));
+      } finally {
+        setBusyId(null);
+      }
+    },
+    [load, tokens],
+  );
+
+  const activeTripSlot = (
+    <>
+      {!locked &&
+        activeFoodDeliveries.map((d) => (
+          <ActiveFoodDeliveryCard
+            key={d.id}
+            item={d}
+            busy={busyId === d.id}
+            onPickup={() => void onFoodPickup(d.id)}
+            onComplete={() => void onFoodComplete(d.id, d.orderCode)}
+          />
+        ))}
+      {!locked && activeTrip ? (
+        <View style={styles.activeCard}>
+          <Text style={styles.activeTitle}>Chuyến đang chạy · {activeTrip.code}</Text>
+          <Text style={styles.activeMeta}>
+            {pickupAddress(activeTrip)} → {dropoffAddress(activeTrip)}
+          </Text>
+          {nextTransitionAction(activeTrip) ? (
+            <Pressable
+              style={styles.activeBtn}
+              onPress={() => onTripAction(activeTrip)}
+              disabled={actionLoading}
+            >
+              <Text style={styles.activeBtnLabel}>
+                {transitionLabel(nextTransitionAction(activeTrip) ?? 'complete')}
+              </Text>
+            </Pressable>
+          ) : null}
           <Pressable
-            style={styles.activeBtn}
-            onPress={() => onTripAction(activeTrip)}
-            disabled={actionLoading}
+            onPress={() => {
+              const phase = phaseForDriverRecovery(activeTrip);
+              setActiveTripSession(mapRideToActiveTrip(activeTrip, 'Khách'), phase);
+              driverSession?.setActiveRide(activeTrip);
+              router.replace(`/ride/${activeTrip.id}` as Href);
+            }}
           >
-            <Text style={styles.activeBtnLabel}>
-              {transitionLabel(nextTransitionAction(activeTrip) ?? 'complete')}
-            </Text>
+            <Text style={styles.activeLink}>Mở bản đồ chuyến →</Text>
           </Pressable>
-        ) : null}
-        <Pressable
-          onPress={() => {
-            const phase = phaseForDriverRecovery(activeTrip);
-            setActiveTripSession(mapRideToActiveTrip(activeTrip, 'Khách'), phase);
-            driverSession?.setActiveRide(activeTrip);
-            router.replace(`/ride/${activeTrip.id}` as Href);
-          }}
-        >
-          <Text style={styles.activeLink}>Mở bản đồ chuyến →</Text>
-        </Pressable>
-      </View>
-    ) : null;
+        </View>
+      ) : null}
+    </>
+  );
 
   return (
     <>

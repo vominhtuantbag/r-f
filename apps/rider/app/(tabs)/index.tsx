@@ -19,21 +19,25 @@ import { useHomeData } from '../../src/features/home/hooks/useHomeData';
 import type { HomeMerchantCard, ServiceAction } from '../../src/features/home/types';
 import { ActiveRideBanner } from '../../src/features/ride/components/ActiveRideBanner';
 import { useActiveRideSessionOptional } from '../../src/features/ride/context/ActiveRideSessionContext';
+import { ActiveFoodOrderBanner } from '../../src/features/food/components/ActiveFoodOrderBanner';
+import { useActiveFoodOrder } from '../../src/features/food/hooks/useActiveFoodOrder';
 import { useAuth } from '../../src/providers/AppProviders';
 
 export default function HomeScreen() {
   const router = useRouter();
   const { width } = useWindowDimensions();
-  const { isAuthenticated } = useAuth();
+  const { isAuthenticated, user } = useAuth();
   const activeSession = useActiveRideSessionOptional();
+  const { order: activeFoodOrder, refresh: refreshFoodOrder } =
+    useActiveFoodOrder(isAuthenticated ? user?.id : undefined);
   const { data, setData, market } = useHomeData();
   const contentMax = Math.min(width, 560);
   const styles = useMemo(() => createStyles(contentMax), [contentMax]);
 
   useEffect(() => {
     if (!isAuthenticated) return;
-    void activeSession?.refreshActiveRide({ navigate: false });
-  }, [activeSession, isAuthenticated]);
+    void refreshFoodOrder();
+  }, [isAuthenticated, refreshFoodOrder]);
 
   const openAuthIfNeeded = useCallback(() => {
     if (!isAuthenticated) {
@@ -127,6 +131,13 @@ export default function HomeScreen() {
             <ActiveRideBanner
               ride={activeSession.activeRide}
               onPress={() => activeSession.openActiveRide()}
+            />
+          ) : null}
+
+          {activeFoodOrder ? (
+            <ActiveFoodOrderBanner
+              order={activeFoodOrder}
+              onPress={() => router.push('/(tabs)/orders')}
             />
           ) : null}
 

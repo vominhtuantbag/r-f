@@ -544,8 +544,27 @@ export default function DriverRideScreen() {
               setBusy(false);
             }
           },
-          onSubmitRatingAndNextTrip: async () => {
+          onSubmitRatingAndNextTrip: async (payload) => {
             // Không set busy / IDLE_SEARCHING — tránh spinner kẹt overlay
+            if (
+              !(mockMode || demoTrip) &&
+              ride &&
+              payload.rating >= 1 &&
+              !ride.driverRatedAt
+            ) {
+              try {
+                await api.rides.rate(ride.id, {
+                  stars: payload.rating,
+                  tags: payload.tags,
+                  note: payload.tags.length
+                    ? payload.tags.join(', ')
+                    : undefined,
+                  direction: 'driver_to_rider',
+                });
+              } catch {
+                /* soft-fail: vẫn cho tìm chuyến tiếp */
+              }
+            }
             finishAndGoHome();
           },
           onCancelTrip: async () => {

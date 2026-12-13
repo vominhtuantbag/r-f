@@ -41,6 +41,19 @@ export type FoodOrderStatus =
   | 'cancelled'
   | 'refunded';
 
+/** Gói đối tác quán — quyết định quyền Nhận đơn sau 2 phút + thứ hạng Gợi ý. */
+export type PartnerPlanTier = 'mac_dinh' | 'co_ban' | 'tieu_chuan' | 'cao_cap';
+
+/** Trạng thái đăng ký / hiệu lực gói hội viên đối tác. */
+export type PartnerPlanStatus =
+  | 'mac_dinh'
+  | 'pending_approval'
+  | 'active'
+  | 'expired'
+  | 'rejected';
+
+export type FoodOrderAcceptedBy = 'driver' | 'partner';
+
 export type BidStatus = 'pending' | 'accepted' | 'rejected' | 'countered' | 'expired';
 export type SupportTicketStatus = 'open' | 'pending' | 'escalated' | 'resolved' | 'closed';
 export type SubscriptionInterval = 'monthly' | 'yearly';
@@ -200,7 +213,14 @@ export interface Ride {
   otpCode: string | null; // 4-digit; null when OTP disabled for market
   otpRequired: boolean;
   trackingToken: string;
+  /** Sao Rider → Tài xế (mirror ride_ratings.rider_to_driver). */
   rating: number | null;
+  /** Thời điểm Rider gửi đánh giá tài xế. */
+  riderRatedAt?: ISODateTime | null;
+  /** Sao Tài xế → Rider (mirror ride_ratings.driver_to_rider). */
+  driverRating?: number | null;
+  /** Thời điểm Tài xế gửi đánh giá khách. */
+  driverRatedAt?: ISODateTime | null;
   notes: string | null;
   acceptedAt: ISODateTime | null;
   arrivedAt: ISODateTime | null;
@@ -276,6 +296,9 @@ export interface Restaurant {
   currency: Currency;
   address: string;
   point: GeoPoint;
+  /** Gói hội viên đang hiệu lực — dùng xếp hạng Gợi ý (1=Cao cấp, 2=Tiêu chuẩn, 3=Cơ bản). */
+  partnerPlanTier?: PartnerPlanTier | null;
+  partnerPlanStatus?: PartnerPlanStatus | null;
 }
 
 export interface FoodOrderItem {
@@ -316,6 +339,13 @@ export interface FoodOrder {
   notes: string | null;
   trackingToken: string;
   estimatedDeliveryAt: ISODateTime | null;
+  /** Ai nhận đơn trước: tài xế hoặc quán (gói trả phí). */
+  acceptedBy?: FoodOrderAcceptedBy | null;
+  partnerAcceptedAt?: ISODateTime | null;
+  driverAcceptedAt?: ISODateTime | null;
+  readyAt?: ISODateTime | null;
+  cancelAvailableAt?: ISODateTime | null;
+  autoCancelAt?: ISODateTime | null;
   createdAt: ISODateTime;
   updatedAt: ISODateTime;
 }

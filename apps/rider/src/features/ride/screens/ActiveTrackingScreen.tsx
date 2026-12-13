@@ -301,13 +301,15 @@ export function ActiveTrackingScreen() {
     }
   };
 
-  const onRate = async (stars: number) => {
+  const onRate = async (stars: number, note?: string) => {
     if (!ride) return;
     setRatingBusy(true);
     try {
-      await rateActiveRide(stars);
+      await rateActiveRide(stars, note);
       setRatingOpen(false);
-      router.replace('/(tabs)');
+      Alert.alert('Cảm ơn bạn!', 'Đánh giá đã được gửi. Hẹn gặp lại trên Hỏa Tiễn.', [
+        { text: 'Về trang chủ', onPress: () => router.replace('/(tabs)') },
+      ]);
     } catch (e) {
       Alert.alert(
         'Không gửi được đánh giá',

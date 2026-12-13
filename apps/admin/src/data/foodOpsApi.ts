@@ -108,34 +108,10 @@ export interface RestaurantInput {
   hours: DayHours[];
   logoDataUrl: string | null;
   coverDataUrl: string | null;
+  /** Mật khẩu đăng nhập apps/partner (khi tạo mới quán ăn). */
+  password?: string;
+  confirmPassword?: string;
 }
-
-export const FOOD_CATEGORIES = [
-  'Món Á',
-  'Nướng & BBQ',
-  'Đồ uống',
-  'Bữa sáng & Brunch',
-  'Burger',
-  'Món Hoa',
-  'Cà phê & Trà',
-  'Tráng miệng',
-  'Đồ ăn nhanh',
-  'Món lành mạnh',
-  'Kem lạnh',
-  'Món Ấn',
-  'Món Nhật',
-  'Món Mexico',
-  'Trung Đông',
-  'Món Việt',
-  'Mì Ý / Pasta',
-  'Pizza',
-  'Gỏi / Salad',
-  'Bánh mì & Sandwiches',
-  'Hải sản',
-  'Ăn vặt',
-  'Món Thái',
-  'Món chay',
-] as const;
 
 export const WEEK_DAYS: string[] = [
   'Thứ Hai',
@@ -176,8 +152,53 @@ interface RestaurantExtra {
 
 const extras = new Map<string, RestaurantExtra>();
 const EXTRAS_KV_KEY = 'restaurant-extras';
+const RESTAURANT_CATEGORIES_SETTING_KEY = 'admin_restaurant_categories';
 let demoSeeded = false;
 let extrasHydrated = false;
+
+async function loadLiveRestaurantCategoryMap(): Promise<Record<string, string[]>> {
+  if (isSupabaseMockMode()) return {};
+  try {
+    const sb = getSupabase() as any;
+    const { data, error } = await sb
+      .from('app_settings')
+      .select('value')
+      .eq('key', RESTAURANT_CATEGORIES_SETTING_KEY)
+      .maybeSingle();
+    if (error || !data?.value || typeof data.value !== 'object') return {};
+    const out: Record<string, string[]> = {};
+    for (const [k, v] of Object.entries(data.value as Record<string, unknown>)) {
+      if (Array.isArray(v)) {
+        out[k] = v.map((item) => String(item)).filter(Boolean);
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+async function saveLiveRestaurantCategories(
+  restaurantId: string,
+  categories: string[],
+): Promise<void> {
+  if (isSupabaseMockMode()) return;
+  try {
+    const sb = getSupabase() as any;
+    const current = await loadLiveRestaurantCategoryMap();
+    const next = { ...current, [restaurantId]: [...categories] };
+    await sb.from('app_settings').upsert(
+      {
+        key: RESTAURANT_CATEGORIES_SETTING_KEY,
+        value: next,
+        updated_at: new Date().toISOString(),
+      },
+      { onConflict: 'key' },
+    );
+  } catch (e) {
+    console.warn('[restaurants] saveLiveRestaurantCategories', e);
+  }
+}
 
 function hydrateExtrasFromKv(): void {
   if (extrasHydrated) return;
@@ -359,15 +380,20 @@ export async function loadAdminRestaurants(): Promise<AdminRestaurant[]> {
   const defaultRegion = regions.find((r) => r.isActive)?.id ?? regions[0]?.id ?? null;
 
   let liveRows = new Map<string, Record<string, unknown>>();
+  let liveCategoryMap: Record<string, string[]> = {};
   if (!isSupabaseMockMode()) {
     try {
       const sb = getSupabase() as any;
-      const { data } = await sb
-        .from('restaurants')
-        .select(
-          'id, name, description, address, zone_id, market_id, eta_minutes, logo_url, cover_url, rating_count, is_open, is_approved, location, created_at',
-        )
-        .limit(200);
+      const [{ data }, catMap] = await Promise.all([
+        sb
+          .from('restaurants')
+          .select(
+            'id, name, description, address, zone_id, market_id, eta_minutes, logo_url, cover_url, rating_count, is_open, is_approved, location, created_at',
+          )
+          .limit(200),
+        loadLiveRestaurantCategoryMap(),
+      ]);
+      liveCategoryMap = catMap;
       for (const row of data ?? []) {
         liveRows.set(String(row.id), row as Record<string, unknown>);
       }
@@ -425,8 +451,15 @@ export async function loadAdminRestaurants(): Promise<AdminRestaurant[]> {
         extras.set(m.id, meta);
       } else if (live) {
         meta.regionId = meta.regionId || String(live.zone_id ?? '') || defaultRegion;
-        meta.reviewStatus = m.isApproved ? 'approved' : meta.reviewStatus;
+        meta.reviewStatus = m.isApproved
+          ? 'approved'
+          : meta.reviewStatus === 'rejected'
+            ? 'rejected'
+            : 'awaiting';
         meta.prepMinutes = meta.prepMinutes || Number(live.eta_minutes ?? 25);
+      }
+      if (liveCategoryMap[m.id]) {
+        meta.categories = [...liveCategoryMap[m.id]!];
       }
       const orderCount =
         store?.orders.filter((o) => o.restaurantId === m.id).length ?? 0;
@@ -604,11 +637,37 @@ async function saveRestaurantLive(
 
   const zone = await resolveZoneId(input.regionId);
   const now = new Date().toISOString();
-  const { normalizeVnPhone } = await import('@ridefood/supabase');
+  const { normalizeVnPhone, provisionPartnerAccount } = await import('@ridefood/supabase');
   const phone = input.phone.trim() ? normalizeVnPhone(input.phone) : '';
   const slug = `${slugifyName(name)}-${Date.now().toString(36)}`;
+
+  let ownerId = user.id;
+  if (!editId) {
+    const passwordTrimmed = input.password?.trim() ?? '';
+    if (!passwordTrimmed || passwordTrimmed.length < 6) {
+      throw new Error('Vui lòng nhập mật khẩu tối thiểu 6 ký tự cho tài khoản quán.');
+    }
+    if (
+      input.confirmPassword !== undefined &&
+      passwordTrimmed !== input.confirmPassword.trim()
+    ) {
+      throw new Error('Mật khẩu xác nhận không khớp.');
+    }
+    if (!phone) {
+      throw new Error('Vui lòng nhập số điện thoại để tạo tài khoản đăng nhập cho quán.');
+    }
+    const provisioned = await provisionPartnerAccount({
+      phone,
+      password: passwordTrimmed,
+      fullName: name,
+      email: input.email.trim() || null,
+      marketId: zone.market_id,
+    });
+    ownerId = provisioned.userId;
+  }
+
   const payload = {
-    owner_id: user.id,
+    owner_id: ownerId,
     market_id: zone.market_id,
     zone_id: zone.id,
     name,
@@ -668,6 +727,7 @@ async function saveRestaurantLive(
 
   extras.set(id!, buildExtra(input, phone, extras.get(id!), now));
   persistExtras();
+  await saveLiveRestaurantCategories(id!, input.categories);
   return (await getAdminRestaurant(id!))!;
 }
 

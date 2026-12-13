@@ -25,6 +25,22 @@ export interface IncomingFoodOrder {
   orderCode: string;
   pickupLabel: string;
   dropoffAddress: string;
+  /** ISO timestamp — dùng lọc thông báo poll trong 2 phút */
+  createdAt?: string;
+  /** pending | ready — để báo Nhận đơn lại khi quán Đã xong */
+  status?: string;
+}
+
+/** Đơn đồ ăn tài xế đã nhận — chờ lấy / đang giao */
+export interface ActiveFoodDelivery {
+  id: string;
+  orderCode: string;
+  status: string;
+  restaurantName: string;
+  pickupLabel: string;
+  dropoffAddress: string;
+  itemCount: number;
+  payoutMinor: number;
 }
 
 export type IncomingHomeItem = IncomingRideRequest | IncomingFoodOrder;

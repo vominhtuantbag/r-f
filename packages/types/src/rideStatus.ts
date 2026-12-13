@@ -82,10 +82,20 @@ export function isLiveRideStatus(status: string | null | undefined): boolean {
  * - không phải tiền mặt: đủ completed (RPC auto-paid khi complete).
  */
 export function isRideReadyForRiderRating(
-  ride: Pick<Ride, 'status' | 'paymentMethod' | 'paymentStatus' | 'cashConfirmedAt'> | null | undefined,
+  ride: Pick<
+    Ride,
+    | 'status'
+    | 'paymentMethod'
+    | 'paymentStatus'
+    | 'cashConfirmedAt'
+    | 'rating'
+    | 'riderRatedAt'
+  > | null | undefined,
 ): boolean {
   if (!ride) return false;
   if (normalizeRideStatus(ride.status) !== 'completed') return false;
+  // Đã gửi đánh giá → không mở lại màn hình
+  if (ride.rating != null || ride.riderRatedAt) return false;
   if (ride.paymentMethod === 'cash') {
     return Boolean(ride.cashConfirmedAt) || ride.paymentStatus === 'paid';
   }
@@ -107,6 +117,7 @@ export function isRecoverableActiveRide(
     | 'cashConfirmedAt'
     | 'createdAt'
     | 'rating'
+    | 'riderRatedAt'
   > | null | undefined,
   opts?: { searchTimeoutMs?: number; nowMs?: number },
 ): boolean {
@@ -129,7 +140,7 @@ export function isRecoverableActiveRide(
   }
   if (status === 'completed') {
     // Đã gửi đánh giá → không recovery nữa
-    if (ride.rating != null) return false;
+    if (ride.rating != null || ride.riderRatedAt) return false;
     // Chờ Đã nhận tiền mặt hoặc đang mở / cần mở màn đánh giá
     return true;
   }
@@ -147,6 +158,7 @@ export function resolveRiderActiveRideHref(
     | 'cashConfirmedAt'
     | 'createdAt'
     | 'rating'
+    | 'riderRatedAt'
   >,
   opts?: { searchTimeoutMs?: number; nowMs?: number },
 ): { pathname: '/ride/[id]/searching' | '/ride/[id]/tracking'; params: { id: string } } | null {

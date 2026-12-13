@@ -1,14 +1,17 @@
 import { getSupabase, isSupabaseMockMode } from '@ridefood/supabase';
-import { loadDrivers, loadMerchants, loadRides } from './adminApi';
+import { loadDrivers, loadRides } from './adminApi';
 import { loadDisputes } from './disputesApi';
 import { loadDriverWithdrawals } from './financeOpsApi';
+import { loadAdminRestaurants } from './foodOpsApi';
+import { countPendingMemberships } from './partnerMembershipApi';
 
 export type NavBadgeKey =
   | 'ridesWaiting'
   | 'driversReview'
   | 'restaurantsReview'
   | 'withdrawals'
-  | 'disputes';
+  | 'disputes'
+  | 'membershipPending';
 
 export type NavBadgeCounts = Record<NavBadgeKey, number>;
 
@@ -18,6 +21,7 @@ const EMPTY: NavBadgeCounts = {
   restaurantsReview: 0,
   withdrawals: 0,
   disputes: 0,
+  membershipPending: 0,
 };
 
 async function countDriversAwaitingReview(): Promise<number> {
@@ -44,25 +48,29 @@ async function countDriversAwaitingReview(): Promise<number> {
 /** Real pending counts for sidebar badges — never invent placeholder numbers. */
 export async function loadNavBadgeCounts(): Promise<NavBadgeCounts> {
   try {
-    const [rides, merchants, driversReview, withdrawals, disputes] = await Promise.all([
-      loadRides().catch(() => []),
-      loadMerchants().catch(() => []),
-      countDriversAwaitingReview(),
-      loadDriverWithdrawals().catch(() => []),
-      isSupabaseMockMode()
-        ? loadDisputes().catch(() => [])
-        : Promise.resolve([]),
-    ]);
+    const [rides, restaurants, driversReview, withdrawals, disputes, membershipPending] =
+      await Promise.all([
+        loadRides().catch(() => []),
+        loadAdminRestaurants().catch(() => []),
+        countDriversAwaitingReview(),
+        loadDriverWithdrawals().catch(() => []),
+        isSupabaseMockMode()
+          ? loadDisputes().catch(() => [])
+          : Promise.resolve([]),
+        countPendingMemberships().catch(() => 0),
+      ]);
 
     const waitingStatuses = new Set(['searching', 'bidding', 'draft']);
 
     return {
       ridesWaiting: rides.filter((r) => waitingStatuses.has(r.status)).length,
       driversReview,
-      restaurantsReview: merchants.filter((m) => !m.isApproved).length,
+      // Đồng bộ chính xác 1:1 với tab "Chờ duyệt" trên trang Quán ăn / Đối tác
+      restaurantsReview: restaurants.filter((r) => r.reviewStatus === 'awaiting').length,
       withdrawals: withdrawals.filter((w) => w.status === 'pending').length,
       disputes: disputes.filter((d) => d.status === 'open' || d.status === 'in_progress')
         .length,
+      membershipPending,
     };
   } catch (e) {
     console.warn('[nav-badges]', e instanceof Error ? e.message : e);

@@ -70,4 +70,79 @@ export async function loadJson<T>(key: string): Promise<T | null> {
   }
 }
 
+const PARTNER_AUTH_STORAGE_KEY = 'hoatien-partner-auth';
+
+export async function clearPartnerAuthStorage(): Promise<void> {
+  await Promise.all([saveTokens(null), saveJson(USER_KEY, null)]);
+
+  const asyncStorage = await getAsyncStorage();
+  if (asyncStorage) {
+    try {
+      await asyncStorage.default.multiRemove([
+        TOKEN_KEY,
+        USER_KEY,
+        PARTNER_AUTH_STORAGE_KEY,
+        `${PARTNER_AUTH_STORAGE_KEY}-code-verifier`,
+      ]);
+    } catch {
+      // ignore
+    }
+  }
+
+  if (Platform.OS === 'web' && typeof window !== 'undefined') {
+    const purge = (store: Storage | undefined) => {
+      if (!store) return;
+      try {
+        const toDelete: string[] = [];
+        for (let i = 0; i < store.length; i += 1) {
+          const k = store.key(i);
+          if (
+            k &&
+            (k === PARTNER_AUTH_STORAGE_KEY ||
+              k.startsWith(`${PARTNER_AUTH_STORAGE_KEY}-`) ||
+              k === TOKEN_KEY ||
+              k === USER_KEY)
+          ) {
+            toDelete.push(k);
+          }
+        }
+        for (const k of toDelete) store.removeItem(k);
+      } catch {
+        // ignore storage quota/privacy mode errors
+      }
+    };
+    purge(window.localStorage);
+    purge(window.sessionStorage);
+  }
+}
+
+let pendingAccountDeletedNotice = false;
+
+export function markAccountDeletedNotice(): void {
+  pendingAccountDeletedNotice = true;
+  if (Platform.OS === 'web' && typeof window !== 'undefined') {
+    try {
+      window.sessionStorage.setItem('rf.partner.accountDeleted', '1');
+    } catch {
+      // ignore
+    }
+  }
+}
+
+export function consumeAccountDeletedNotice(): boolean {
+  let flag = pendingAccountDeletedNotice;
+  pendingAccountDeletedNotice = false;
+  if (Platform.OS === 'web' && typeof window !== 'undefined') {
+    try {
+      if (window.sessionStorage.getItem('rf.partner.accountDeleted') === '1') {
+        flag = true;
+        window.sessionStorage.removeItem('rf.partner.accountDeleted');
+      }
+    } catch {
+      // ignore
+    }
+  }
+  return flag;
+}
+
 export { USER_KEY };
